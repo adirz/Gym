@@ -33,22 +33,29 @@ An offline-first Android app (also usable in the browser) for adaptive strength,
 
 ## Install on Your Phone
 
-IronPulse is an Android app that runs on the phone alone. Planning, logging and progress work without a signal; the AI coach needs only an internet connection. The computer is used once, to build the app.
+IronPulse is an Android app that runs on the phone alone. Planning, logging and progress work without a signal; the AI coach needs only an internet connection.
 
-1. On a Linux computer with Node.js 18 or later:
+1. On the phone, download **[IronPulse.apk](https://github.com/adirz/Gym/releases/latest/download/IronPulse.apk)** and open it.
+2. Allow your browser to install apps when Android asks. Android warns about every app that does not come from the Play Store.
 
-   ```bash
-   npm install
-   npm run apk
-   ```
+To update, download the file again and install it over the old one. Your workouts stay. All versions are on the [Releases](https://github.com/adirz/Gym/releases) page.
 
-   The first run downloads about 1 GB of Android build tools into `.android-tools` and asks you to accept Google's license.
-2. Send `IronPulse.apk` to the phone, for example through Google Drive or a USB cable.
-3. Open it on the phone and allow the install when Android asks.
+If you already logged workouts in the browser version, export a `.sqlite` backup there and restore it in the app.
 
-To update, run `npm run apk` again and install the new file over the old one. Your workouts stay. If you already logged workouts in the browser version, export a `.sqlite` backup there and restore it in the app.
+### Building it yourself
 
-Always build updates on the same computer: Android accepts an update only when it is signed with the same key, which is kept in `~/.android/debug.keystore`.
+On a Linux computer with Node.js 18 or later:
+
+```bash
+npm install
+npm run apk
+```
+
+The first run downloads about 1 GB of Android build tools into `.android-tools` and asks you to accept Google's license. Then send `IronPulse.apk` to the phone and open it there.
+
+Android accepts an update only when it is signed with the same key as the installed app. Your own builds are signed with the key in `~/.android/debug.keystore` on your computer, so they cannot replace the downloaded app, or the other way round. To switch, export a backup under **Settings**, uninstall the app, install the other one and restore the backup.
+
+For the owner of this repository: raise `versionCode` and `versionName` in `android/app/build.gradle`, edit `docs/RELEASE_NOTES.md`, push, and run `scripts/release-apk.sh --publish`.
 
 ## Development
 
@@ -81,7 +88,7 @@ npm run preview
 | Next 10 days | `src/engine/forecast.ts` |
 | Text for an AI | `src/engine/trainingLog.ts` |
 
-- To start from your own training log instead of careful guesses, copy `src/db/startingPoint.example.ts` to `src/db/startingPoint.local.ts` and fill in your numbers before building. Git ignores that file. The APK contains the numbers, so do not share an APK built with it.
+- To start from your own training log instead of careful guesses, copy `src/db/startingPoint.example.ts` to `src/db/startingPoint.local.ts` and fill in your numbers before building. Git ignores that file. The APK contains the numbers, so do not share an APK built with it; `scripts/release-apk.sh` builds one without them.
 - A set counts 1 for a main muscle, 0.5 for a helper and 0.25 for a stabilizer.
 - `src/db/seedPlans.test.ts` fails when a change to a plan or to a muscle map takes a muscle out of its target range.
 - An upgrade from an older version keeps logged workouts and any plan day you edited. **Plan → Undo all my changes to this plan** puts the original days back.

@@ -121,6 +121,20 @@ describe('upgrade from version 1', () => {
     expect(typed.getUserProfile()).toMatchObject({ bodyweightKg: 84, bodyweightConfirmed: true });
   });
 
+  it('takes the starting strength along to a build of the app that does not have it', async () => {
+    const db = await GymDatabase.createInMemory();
+    for (const move of [
+      (to: GymDatabase) => to.importJsonBackup(db.exportJsonBackup()),
+      (to: GymDatabase) => to.importSqliteBytes(db.exportSqliteBytes()),
+    ]) {
+      const other = await GymDatabase.createInMemory({ baseline: false });
+      expect(other.getStrengthBaselines().size).toBe(0);
+      await move(other);
+      expect(other.getStrengthBaselines()).toEqual(db.getStrengthBaselines());
+      expect(other.getGymEquipmentMap('gym_main')).toEqual(db.getGymEquipmentMap('gym_main'));
+    }
+  });
+
   it('keeps bar and machine weights through a new backup', async () => {
     const db = await GymDatabase.createInMemory();
     db.setEquipmentLoadSetup('gym_main', 'ex_lever_squat', { baseWeightKg: 32, stepKg: 5 });

@@ -17,5 +17,5 @@ Exercises that the AI in the app adds are drawn by that AI with the same tool: s
 
 - The app must work completely on the phone, without a computer or a signal. Only AI answers need the internet.
 - Text shown to the user goes into `src/i18n/translations.ts`, in English and Hebrew.
-- Never commit `*.local.*` files, APK files or `dist/`: they contain the owner's training log.
+- Never commit `*.local.*` files, APK files or `dist/`: they contain the owner's training log. The APK for everybody comes only from `scripts/release-apk.sh`, which builds from a clean copy of the last commit.
 - Before finishing: `npx tsc --noEmit` and `npm test`.

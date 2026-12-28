@@ -69,7 +69,7 @@ const SECRET_COLUMNS: Record<string, string[]> = {
 };
 
 /** The JSON backup format. 1 had every row of every table in full. */
-const BACKUP_FORMAT = 2;
+const BACKUP_FORMAT = 3;
 
 function getSqlJs(): Promise<SqlJsStatic> {
   if (!sqlJsPromise) {
@@ -2128,10 +2128,13 @@ export class GymDatabase {
     return data;
   }
 
-  /** What a new installation of this version contains. */
-  private builtInTables(): Tables {
+  /**
+   * What every new installation contains. The starting point belongs to the user: another build of
+   * the app does not have it, so a backup has to. Only format 2 left it out.
+   */
+  private builtInTables(withStartingPoint = false): Tables {
     const Sql = this.db.constructor as SqlJsStatic['Database'];
-    const fresh = new GymDatabase(new Sql(), false, this.withBaseline);
+    const fresh = new GymDatabase(new Sql(), false, withStartingPoint);
     fresh.ensureInitialized();
     const tables = fresh.exportTables();
     fresh.db.close();
@@ -2201,7 +2204,7 @@ export class GymDatabase {
     }
     const tables =
       (parsed.format ?? 1) >= 2
-        ? expandTables(parsed as unknown as PackedTables, BACKUP_TABLES, this.builtInTables())
+        ? expandTables(parsed as unknown as PackedTables, BACKUP_TABLES, this.builtInTables(parsed.format === 2 && this.withBaseline))
         : (parsed.tables as Tables);
     const secrets = this.readSecrets();
 

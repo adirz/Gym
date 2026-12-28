@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Builds IronPulse.apk, the Android app. The first run downloads Java and Google's Android
 # build tools (about 1 GB) into .android-tools, and asks you to accept Google's license.
+# The APK contains your own starting point (src/db/startingPoint.local.ts) if you have one;
+# scripts/release-apk.sh builds the one to share.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-tools="$PWD/.android-tools"
+tools="${ANDROID_TOOLS:-$PWD/.android-tools}"
 export JAVA_HOME="$tools/jdk" ANDROID_HOME="$tools/sdk"
 mkdir -p "$tools"
 
@@ -32,6 +34,6 @@ if [ "${1:-}" = "--tools-only" ]; then exit; fi
 
 npm run build
 npx cap sync android
-(cd android && ./gradlew --console=plain assembleDebug)
-cp android/app/build/outputs/apk/debug/app-debug.apk IronPulse.apk
+(cd android && ./gradlew --console=plain assembleRelease)
+cp android/app/build/outputs/apk/release/app-release.apk IronPulse.apk
 echo "Done: $PWD/IronPulse.apk"

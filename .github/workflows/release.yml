@@ -1,0 +1,22 @@
+# scripts/release-apk.sh --publish pushes the branch "release-upload": the published code plus one
+# commit with the finished APK. This puts the APK on the Releases page and removes the branch.
+# The APK is not built here, because updates must be signed with the key on the owner's computer.
+name: Publish the APK
+on:
+  push:
+    branches: [release-upload]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(sed -n 's/.*versionName "\(.*\)".*/\1/p' android/app/build.gradle)"
+          gh release create "v$version" IronPulse.apk --title "IronPulse $version" --notes-file docs/RELEASE_NOTES.md --target "$(git rev-parse HEAD^)"
+          git push origin --delete release-upload
