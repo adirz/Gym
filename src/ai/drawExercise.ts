@@ -5,7 +5,7 @@ import { libraryMatch, musclesOf } from '../components/sketch/illustrations';
 import { readBinaryFile } from '../db/storage';
 import { equipmentLabel } from '../engine/searchExercises';
 import type { Exercise } from '../types/domain';
-import { askAi, type Json } from './askAi';
+import { askPatiently, type Json } from './askAi';
 import { compressImageFile } from './media';
 import { activeAi } from './providers';
 
@@ -21,7 +21,15 @@ export function drawingAi(config: CoachConnectionConfig, geminiProxyUrl: string)
   const ai = activeAi(config, geminiProxyUrl);
   if (!ai) return null;
   return async ({ system, text, images, schema }) =>
-    JSON.stringify(await askAi(ai, { system, text, images: images.map((i) => ({ mimeType: i.mediaType, base64: i.base64 })), schema: schema as unknown as Json }));
+    JSON.stringify(
+      await askPatiently(ai, {
+        system,
+        text,
+        images: images.map((i) => ({ mimeType: i.mediaType, base64: i.base64 })),
+        schema: schema as unknown as Json,
+        hard: true,
+      }),
+    );
 }
 
 /** What the AI is told about the exercise. */

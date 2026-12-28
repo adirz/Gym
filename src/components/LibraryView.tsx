@@ -1,15 +1,12 @@
 import { useDeferredValue, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Camera, Check, Loader2, MapPin, Plus } from 'lucide-react';
-import { activeAi } from '../ai/providers';
-import { identifyMachineFromPhoto, type IdentifiedMachineResult } from '../ai/vision';
-import { ingestCoachResponse } from '../api/coachGateway';
-import { COACH_API_VERSION } from '../api/protocol';
+import { Camera, Check, MapPin, Plus } from 'lucide-react';
+import type { PhotoJob } from '../ai/photoQueue';
 import { useApp } from '../context/AppContext';
 import { useDrawings } from '../context/DrawingContext';
-import { saveMediaBlob } from '../db/storage';
+import { usePhotos } from '../context/PhotoContext';
 import { findEquivalentAlternatives } from '../engine/alternatives';
 import { defaultLoadFields } from '../engine/load';
-import { cleanMuscleNames, mainMuscleFor } from '../engine/muscleNames';
+import { mainMuscleFor } from '../engine/muscleNames';
 import { displayToKg } from '../engine/math';
 import { equipmentLabel, searchExercises, type MuscleArea } from '../engine/searchExercises';
 import { t, tf } from '../i18n/translations';
@@ -24,6 +21,7 @@ import {
 import { AreaFilter, SearchField } from './ExercisePicker';
 import { ExerciseRow } from './ExerciseRow';
 import { mainMusclesText, MuscleBreakdownPills } from './ExerciseSchematic';
+import { PhotoJobs, StoredPhoto } from './PhotoJobs';
 import { chip, field, mainButton, MoreButton, quietButton, Section, Sheet } from './ui';
 
 const PATTERNS: MovementPattern[] = [
@@ -63,8 +61,9 @@ const EQUIPMENT_TYPES: EquipmentType[] = [
 ];
 
 export function LibraryView() {
-  const { db, version, profile, lang, gyms, activeGymId, setActiveGymId, setActiveTab, setCoachSection, refresh } = useApp();
+  const { db, version, profile, lang, gyms, activeGymId, setActiveGymId, refresh } = useApp();
   const { canDraw, drawNew } = useDrawings();
+  const photos = usePhotos();
   const [search, setSearch] = useState('');
   const [area, setArea] = useState<MuscleArea | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -72,9 +71,7 @@ export function LibraryView() {
 
   // Add / Photo ID state
   const photoInputRef = useRef<HTMLInputElement | null>(null);
-  const [photoLoading, setPhotoLoading] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
-  const [photoQueueNotice, setPhotoQueueNotice] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [moreFields, setMoreFields] = useState(false);
 
@@ -89,11 +86,9 @@ export function LibraryView() {
   const [draftSecondary, setDraftSecondary] = useState<MuscleGroup[]>([]);
   const [draftBase, setDraftBase] = useState('');
   const [draftInstructions, setDraftInstructions] = useState('');
-  const [draftSource, setDraftSource] = useState<'custom' | 'photo_ai'>('custom');
-  const [draftPhotoPath, setDraftPhotoPath] = useState<string | null>(null);
-  const [draftPhotoPreview, setDraftPhotoPreview] = useState<string | null>(null);
+  /** The photo the user fills in the details for, in place of the AI. */
+  const [draftPhoto, setDraftPhoto] = useState<PhotoJob | null>(null);
   const [draftDraw, setDraftDraw] = useState(true);
-  const [aiMeta, setAiMeta] = useState<IdentifiedMachineResult | null>(null);
 
   const exercises = useMemo(() => db.listExercises(), [db, version]);
   const gymEquipMap = useMemo(() => db.getGymEquipmentMap(activeGymId), [db, version, activeGymId]);
@@ -130,101 +125,16 @@ export function LibraryView() {
     setDraftSecondary([]);
     setDraftBase('');
     setDraftInstructions('');
-    setDraftSource('custom');
-    setDraftPhotoPath(null);
-    setDraftPhotoPreview(null);
-    setAiMeta(null);
+    setDraftPhoto(null);
     setPhotoError(null);
     setMoreFields(false);
   };
 
   const handlePhotoSelected = async (file: File | undefined) => {
+    if (photoInputRef.current) photoInputRef.current.value = '';
     if (!file) return;
     setPhotoError(null);
-    setPhotoQueueNotice(null);
-    setPhotoLoading(true);
-    const previewUrl = URL.createObjectURL(file);
-
-    try {
-      // Offline, or no AI key yet: save locally and queue for later
-      const ai = activeAi(db.getCoachConnectionConfig(), profile.geminiProxyUrl);
-      if (!navigator.onLine || !ai) {
-        const savedPath = await saveMediaBlob('photo', file);
-        db.enqueueAiTask({
-          taskType: 'machine_photo',
-          payload: { gymId: activeGymId, filename: file.name },
-          mediaPath: savedPath,
-        });
-        refresh();
-        setPhotoQueueNotice(t(lang, navigator.onLine ? 'photoNoAi' : 'photoOffline'));
-        resetDraft();
-        setDraftPhotoPath(savedPath);
-        setDraftPhotoPreview(previewUrl);
-        setShowAddModal(true);
-        return;
-      }
-
-      const { result, compressedBlob } = await identifyMachineFromPhoto(file, exercises, ai);
-
-      const savedPath = await saveMediaBlob('photo', compressedBlob);
-
-      // Route AI photo identification through the sandboxed Coach API proposal boundary
-      // so AI never writes directly to SQLite — user reviews & approves [image, name, weight, reps, sets]!
-      const primary = cleanMuscleNames(result.primaryMuscles);
-      const secondary = cleanMuscleNames(result.secondaryMuscles).filter((m) => !primary.includes(m));
-      const slots = db.getActiveCycleTemplate().slots;
-      const suggestedSlot = slots.find((s) =>
-        s.targetMuscles.some((tm) => primary.includes(tm)),
-      );
-
-      ingestCoachResponse(
-        db,
-        {
-          protocol: COACH_API_VERSION,
-          coachMessage: `Identified ${result.name} (${Math.round(result.confidence * 100)}% confidence).`,
-          proposals: [
-            {
-              title: `New Machine: ${result.name}`,
-              summary: `Proposes adding ${result.name} with starter set & attaching to ${suggestedSlot?.label ?? 'Library'}.`,
-              payload: {
-                kind: 'create_training_set',
-                name: result.name,
-                aliases: result.aliases,
-                category: result.category,
-                movementPattern: result.movementPattern,
-                equipmentType: result.equipmentType,
-                stabilityTier: result.stabilityTier,
-                resistanceProfile: result.resistanceProfile,
-                isUnilateral: result.isUnilateral,
-                defaultIncrementKg: result.defaultIncrementKg || 2.5,
-                conversionFactor: result.conversionFactor || 0.9,
-                primaryMuscles: primary.length ? primary : [mainMuscleFor(result.movementPattern)],
-                secondaryMuscles: secondary,
-                instructions: result.instructions,
-                initialSets: 3,
-                initialWeightKg: Math.max(10, Math.round((profile.bodyweightKg * 0.45 * (result.conversionFactor || 0.9)) / 2.5) * 2.5),
-                initialReps: 10,
-                initialRestSec: 90,
-                targetSlotId: suggestedSlot?.id ?? null,
-                imagePath: savedPath,
-                confidence: result.confidence,
-                rationale: `Detected via photo vision (${Math.round(result.confidence * 100)}% confidence). Edit weight/reps/slot and click Approve to create.`,
-              },
-            },
-          ],
-        },
-        'photo_vision',
-        savedPath,
-      );
-      refresh();
-      setCoachSection('coach_api');
-      setActiveTab('coach');
-    } catch (err) {
-      setPhotoError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPhotoLoading(false);
-      if (photoInputRef.current) photoInputRef.current.value = '';
-    }
+    await photos.add(file).catch((err: unknown) => setPhotoError(err instanceof Error ? err.message : String(err)));
   };
 
   const handleSaveExercise = () => {
@@ -239,18 +149,18 @@ export function LibraryView() {
     const created = db.addExercise(
       {
         name: draftName.trim(),
-        aliases: aiMeta?.aliases ?? [],
+        aliases: [],
         category: draftCategory,
         movementPattern: draftPattern,
         equipmentType: draftEquip,
-        stabilityTier: aiMeta?.stabilityTier ?? (draftEquip.includes('machine') ? 1 : 2),
-        resistanceProfile: aiMeta?.resistanceProfile ?? 'bell',
+        stabilityTier: draftEquip.includes('machine') ? 1 : 2,
+        resistanceProfile: 'bell',
         isUnilateral: draftUnilateral,
         defaultIncrementKg: draftIncrement,
-        conversionFactor: aiMeta?.conversionFactor ?? 0.9,
+        conversionFactor: 0.9,
         instructions: draftInstructions,
-        source: draftSource,
-        photoPath: draftPhotoPath,
+        source: 'custom',
+        photoPath: draftPhoto?.photoPath ?? null,
         muscles:
           draftCategory === 'aerobic'
             ? [{ muscleGroup: 'cardio_system', role: 'primary', activationWeight: 1.0 }]
@@ -266,6 +176,7 @@ export function LibraryView() {
         stepKg: draftIncrement,
       });
     }
+    if (draftPhoto) photos.remove(draftPhoto.id);
     refresh();
     setShowAddModal(false);
     resetDraft();
@@ -310,15 +221,13 @@ export function LibraryView() {
           onChange={(e) => void handlePhotoSelected(e.target.files?.[0])}
         />
         <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={photoLoading} onClick={() => photoInputRef.current?.click()} className={`${quietButton} flex-1`}>
-            {photoLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4 text-emerald-400" />}
-            {t(lang, photoLoading ? 'photoWorking' : 'snapPhoto')}
+          <button type="button" onClick={() => photoInputRef.current?.click()} className={`${quietButton} flex-1`}>
+            <Camera className="w-4 h-4 text-emerald-400" /> {t(lang, 'snapPhoto')}
           </button>
           <button
             type="button"
             onClick={() => {
               resetDraft();
-              setPhotoQueueNotice(null);
               setShowAddModal(true);
             }}
             className={`${quietButton} flex-1`}
@@ -327,8 +236,14 @@ export function LibraryView() {
           </button>
         </div>
         {photoError && <p role="alert" className="text-xs text-rose-300">{photoError}</p>}
-        {photoQueueNotice && <p role="status" className="text-xs text-amber-200">{photoQueueNotice}</p>}
       </Section>
+      <PhotoJobs
+        onFillIn={(job) => {
+          resetDraft();
+          setDraftPhoto(job);
+          setShowAddModal(true);
+        }}
+      />
 
       <SearchField value={search} onChange={setSearch} />
       <AreaFilter value={area} onChange={setArea} />
@@ -392,8 +307,8 @@ export function LibraryView() {
       </div>
 
       {showAddModal && (
-        <Sheet title={t(lang, 'addMachine')} sub={photoQueueNotice} onClose={() => setShowAddModal(false)}>
-          {draftPhotoPreview && <img src={draftPhotoPreview} alt="" className="w-full h-36 object-cover rounded-xl" />}
+        <Sheet title={t(lang, 'addMachine')} onClose={() => setShowAddModal(false)}>
+          {draftPhoto && <StoredPhoto path={draftPhoto.photoPath} className="w-full h-36 object-cover rounded-xl" />}
           <Labeled label={t(lang, 'machineName')}>
             <input value={draftName} onChange={(e) => setDraftName(e.target.value)} className={field} />
           </Labeled>

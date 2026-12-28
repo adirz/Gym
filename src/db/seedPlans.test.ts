@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { generateWorkoutPlan } from '../engine/adaptive';
 import { resolveLoadSetup, roundToLoadable } from '../engine/load';
 import {
+  finisherMinutes,
+  loadsLegs,
+  nextPlanDay,
   rankCycleSlotsForToday,
   recomputeMuscleFatigueAndVolume,
   type CompletedSetSnapshot,
@@ -102,15 +105,61 @@ describe.each(PLANS.map((p) => [p.key, p] as const))('plan %s', (_key, plan) => 
     const { slots } = db.getActiveCycleTemplate();
     const rounds = 4;
     const suggested = simulate(db, slots, rounds);
-    if (plan.id !== DEFAULT_PLAN_ID) {
-      const inOrder = slots.filter((s) => s.modality !== 'rest').map((s) => s.id);
-      expect(suggested).toEqual(Array.from({ length: rounds }, () => inOrder).flat());
-      return;
+    const inOrder = slots.filter((s) => s.modality !== 'rest').map((s) => s.id);
+    expect(suggested).toEqual(Array.from({ length: rounds }, () => inOrder).flat());
+  });
+});
+
+describe('the 10-day balance', () => {
+  const DAY = 24 * 3600 * 1000;
+  const on = (day: number) => new Date(Date.parse('2026-12-01T18:00:00.000Z') + day * DAY).toISOString();
+  const OLD_ORDER = ['slot_1_s1_push', 'slot_2_s2_pull', 'slot_3_a1_z2', 'slot_4_s3_legs', 'slot_5_rest', 'slot_6_h1_push', 'slot_7_h2_pull', 'slot_8_a2_hiit', 'slot_9_h3_legs', 'slot_10_a3_recovery'];
+
+  it('never works the legs two days in a row, cardio included', async () => {
+    const { slots } = (await GymDatabase.createInMemory()).getActiveCycleTemplate();
+    slots.forEach((s, i) => {
+      const next = slots[(i + 1) % slots.length];
+      expect(loadsLegs(s) && loadsLegs(next), `${s.label}, then ${next.label}`).toBe(false);
+    });
+  });
+
+  it('also keeps that promise to someone who skipped the first cardio day', async () => {
+    const { slots } = (await GymDatabase.createInMemory()).getActiveCycleTemplate();
+    const log = ['slot_1_s1_push', 'slot_2_s2_pull'].map((id, i) => ({ cycleSlotId: id, startedAt: on(i), status: 'completed' as const }));
+    const days: CycleSlot[] = [];
+    for (let day = 2; day < 22; day++) {
+      const due = nextPlanDay(slots, log, on(day))!;
+      days.push(due);
+      if (due.modality !== 'rest') log.push({ cycleSlotId: due.id, startedAt: on(day), status: 'completed' });
     }
-    // The 10-day plan bends its order around the weekly cardio target, but no lifting day is left behind
-    for (const s of slots.filter(isLifting)) {
-      expect(suggested.filter((id) => id === s.id).length, s.label).toBeGreaterThanOrEqual(rounds - 1);
+    expect(days.slice(0, 3).map((s) => s.label)).toEqual(['S3 · Heavy Legs & Core', 'Rest & Mobility', 'A2 · Conditioning Intervals']);
+    days.slice(1).forEach((s, i) => expect(loadsLegs(days[i]) && loadsLegs(s), `${days[i].label}, then ${s.label}`).toBe(false));
+    // Its turn comes with the next round
+    const first = (id: string) => days.findIndex((s) => s.id === id);
+    expect(first('slot_3_a1_z2')).toBeGreaterThan(first('slot_1_s1_push'));
+  });
+
+  it('gives the new order to data and backups that still have the old one, and keeps the edits', async () => {
+    const old = await GymDatabase.createInMemory();
+    old.updateSlotMeta('slot_1_s1_push', { aerobicTargetMin: 0 });
+    const backup = { schemaVersion: 3, tables: old.exportTables() };
+    for (const row of backup.tables.cycle_slots) {
+      const at = OLD_ORDER.indexOf(String(row.id));
+      if (at >= 0) row.slot_order = at + 1;
     }
+    const db = await GymDatabase.createInMemory();
+    db.importJsonBackup(JSON.stringify(backup));
+    const { slots } = db.getActiveCycleTemplate();
+    expect(slots.map((s) => s.id)).toEqual(PLANS[0].slots.map((s) => s.id));
+    expect(slots[0].aerobicTargetMin).toBe(0);
+  });
+
+  it('adds no cardio to a day whose cardio was set to 0', async () => {
+    const db = await GymDatabase.createInMemory();
+    const push = () => db.getActiveCycleTemplate().slots[0];
+    expect(finisherMinutes(push(), 0, 171, 75)).toBe(15);
+    db.updateSlotMeta(push().id, { aerobicTargetMin: 0 });
+    expect(finisherMinutes(push(), 0, 171, 75)).toBe(0);
   });
 });
 

@@ -4,7 +4,7 @@ import { useApp } from '../context/AppContext';
 import { planDefOf } from '../db/seedPlans';
 import { findEquivalentAlternatives } from '../engine/alternatives';
 import { actualZone, estimateMaxHr, judgePulse } from '../engine/cardio';
-import { getAerobicMinutesInWindow } from '../engine/harmonizer';
+import { getAerobicMinutesInWindow, trainsLegs } from '../engine/harmonizer';
 import { formatWeight } from '../engine/math';
 import { describeLearnedInsights } from '../engine/readiness';
 import { MUSCLE_SET_TARGETS_10D, sumMuscleSets, volumeStatus } from '../engine/volumeTargets';
@@ -175,6 +175,9 @@ function PlanChooser({
   );
 }
 
+/** Upper-body days can end with some easy cardio. */
+const hasFinisher = (slot: CycleSlot) => isLifting(slot) && !trainsLegs(slot);
+
 type Picking = { slot: CycleSlot; swap: CycleSlotExercise | null };
 
 function DayList({ slots, exById }: { slots: CycleSlot[]; exById: Map<string, Exercise> }) {
@@ -245,7 +248,9 @@ function DayList({ slots, exById }: { slots: CycleSlot[]; exById: Map<string, Ex
                   {isCardio(slot)
                     ? tf(lang, 'nMin', { n: slot.aerobicTargetMin })
                     : strength > 0
-                      ? tf(lang, 'nExercises', { n: strength })
+                      ? [tf(lang, 'nExercises', { n: strength }), hasFinisher(slot) && slot.aerobicTargetMin > 0 && tf(lang, 'nMinCardio', { n: slot.aerobicTargetMin })]
+                          .filter(Boolean)
+                          .join(' · ')
                       : t(lang, 'dayRest')}
                 </span>
               </span>
@@ -319,6 +324,18 @@ function DayList({ slots, exById }: { slots: CycleSlot[]; exById: Map<string, Ex
                     </ExerciseRow>
                   );
                 })}
+                {hasFinisher(slot) && (
+                  <div className="px-2 py-1.5">
+                    <Stepper
+                      label={t(lang, 'harmonizedFinisher')}
+                      value={slot.aerobicTargetMin}
+                      unit={t(lang, 'min')}
+                      onStep={(d) =>
+                        save(() => db.updateSlotMeta(slot.id, { aerobicTargetMin: Math.min(60, Math.max(0, slot.aerobicTargetMin + d * 5)) }))
+                      }
+                    />
+                  </div>
+                )}
                 <button type="button" onClick={() => setPicking({ slot, swap: null })} className={`${quietButton} w-full`}>
                   <Plus className="w-4 h-4 text-emerald-400" /> {t(lang, 'addExercise')}
                 </button>
@@ -334,6 +351,17 @@ function DayList({ slots, exById }: { slots: CycleSlot[]; exById: Map<string, Ex
           suggested={similar.filter((id) => !picking.slot.exercises.some((se) => se.exerciseId === id))}
           suggestedTitle={t(lang, 'similar')}
           exclude={picking.slot.exercises.map((se) => se.exerciseId)}
+          recommendFor={
+            picking.swap || !isLifting(picking.slot)
+              ? undefined
+              : {
+                  slot: picking.slot,
+                  items: picking.slot.exercises.flatMap((se) => {
+                    const exercise = exById.get(se.exerciseId);
+                    return exercise ? [{ exercise, sets: se.defaultSets }] : [];
+                  }),
+                }
+          }
           onPick={handlePick}
           onClose={() => setPicking(null)}
         />

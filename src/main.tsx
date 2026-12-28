@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import { AppProvider } from './context/AppContext';
 import { DrawingProvider } from './context/DrawingContext';
+import { PhotoProvider } from './context/PhotoContext';
 import { isAndroidApp } from './native';
 import './index.css';
 
@@ -19,7 +20,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <AppProvider>
       <DrawingProvider>
-        <App />
+        <PhotoProvider>
+          <App />
+        </PhotoProvider>
       </DrawingProvider>
     </AppProvider>
   </React.StrictMode>,

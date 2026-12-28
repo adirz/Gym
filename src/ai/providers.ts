@@ -74,6 +74,12 @@ export function pickModel(provider: AiProvider, saved: string | undefined): stri
   return models.find((m) => m.id === saved)?.id ?? models[0].id;
 }
 
+/** Who answers while the chosen model is overloaded. Only Gemini needs one: Claude brings its own, the others have not. */
+export function standInModel({ provider, model }: AiConnection): string {
+  if (provider !== 'gemini') return model;
+  return model === 'gemini-3.8-flash' ? 'gemini-3.5-flash-lite' : 'gemini-3.8-flash';
+}
+
 export function aiConnection(config: CoachConnectionConfig, provider: AiProvider): AiConnection {
   const [apiKey, model] =
     provider === 'gemini'

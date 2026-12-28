@@ -12,7 +12,7 @@ import {
   Video,
 } from 'lucide-react';
 import { AI_PROVIDERS, activeAi } from '../ai/providers';
-import { analyzeFormVideo, identifyMachineFromPhoto } from '../ai/vision';
+import { analyzeFormVideo } from '../ai/vision';
 import {
   analyzeVideoKinematicsLocally,
   drawPoseOverlay,
@@ -41,6 +41,7 @@ export function FormLabSettingsView() {
     lang,
     refresh,
     activePlan,
+    activeTab,
     coachSection: section,
     setCoachSection: setSection,
     pendingFormTarget,
@@ -50,19 +51,21 @@ export function FormLabSettingsView() {
   // Most likely the exercise in hand: the one sent here, then the running workout, then the last one done
   const recentIds = useRecentExerciseIds();
   const workoutIds = activePlan?.exercises.filter((e) => e.exercise.category === 'strength').map((e) => e.exercise.id) ?? [];
-  const [selectedExId, setSelectedExId] = useState(
-    () =>
-      pendingFormTarget?.exerciseId ??
-      workoutIds[0] ??
-      recentIds.find((id) => db.getExerciseById(id)?.category === 'strength') ??
-      'ex_bb_back_squat',
-  );
+  const [pickedExId, setPickedExId] = useState<string | null>(pendingFormTarget?.exerciseId ?? null);
+  // This screen stays alive in the background, so a new workout starts with a new guess
+  useEffect(() => setPickedExId(null), [activePlan]);
+  const selectedExId =
+    pickedExId ??
+    workoutIds[0] ??
+    recentIds.find((id) => db.getExerciseById(id)?.category === 'strength') ??
+    'ex_bb_back_squat';
   const [picking, setPicking] = useState(false);
   const shownWeight = (kg?: number) => (kg ? String(exactWeight(kg, profile.unitSystem)) : '');
   const [weightInput, setWeightInput] = useState(shownWeight(pendingFormTarget?.weightKg));
   const [repsInput, setRepsInput] = useState(pendingFormTarget?.reps ? String(pendingFormTarget.reps) : '');
   const weightKg = Number(weightInput) > 0 ? displayToKg(Number(weightInput), profile.unitSystem) : undefined;
 
+  const formShown = activeTab === 'coach' && section === 'form';
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -81,12 +84,13 @@ export function FormLabSettingsView() {
   const [processingQueue, setProcessingQueue] = useState(false);
 
   const pastAnalyses = useMemo(() => db.listFormAnalyses(15), [db, version]);
-  const aiQueue = useMemo(() => db.listAiQueue(), [db, version]);
+  // Photos of machines have their own queue, see PhotoContext
+  const aiQueue = useMemo(() => db.listAiQueue().filter((q) => q.taskType === 'form_video'), [db, version]);
   const exById = useMemo(() => new Map(db.listExercises().map((e) => [e.id, e])), [db, version]);
 
   useEffect(() => {
     if (pendingFormTarget) {
-      setSelectedExId(pendingFormTarget.exerciseId);
+      setPickedExId(pendingFormTarget.exerciseId);
       setWeightInput(shownWeight(pendingFormTarget.weightKg));
       setRepsInput(pendingFormTarget.reps ? String(pendingFormTarget.reps) : '');
     }
@@ -120,7 +124,7 @@ export function FormLabSettingsView() {
       video.removeEventListener('timeupdate', handleTimeUpdate);
       video.removeEventListener('seeked', handleTimeUpdate);
     };
-  }, [poseSamples]);
+  }, [poseSamples, formShown]);
 
   const handleVideoChosen = (file: File | undefined) => {
     if (!file) return;
@@ -325,39 +329,33 @@ export function FormLabSettingsView() {
         }
         db.updateAiTask(item.id, 'processing');
         try {
-          if (item.taskType === 'machine_photo') {
-            const blob = new Blob([bytes.slice().buffer], { type: 'image/jpeg' });
-            const { result } = await identifyMachineFromPhoto(blob, db.listExercises(), ai);
-            db.updateAiTask(item.id, 'done', result as unknown as Record<string, unknown>);
-          } else if (item.taskType === 'form_video') {
-            const blob = new Blob([bytes.slice().buffer], { type: 'video/mp4' });
-            const review = await analyzeFormVideo(
-              blob,
-              {
-                exerciseName: String(item.payload.exerciseName ?? 'Exercise'),
-                weightKg: item.payload.weightKg ? Number(item.payload.weightKg) : undefined,
-                reps: item.payload.reps ? Number(item.payload.reps) : undefined,
-                kinematics: (item.payload.kinematics as KinematicMetrics) ?? null,
-              },
-              ai,
-            );
-            db.saveFormAnalysis({
-              id: uid('fa'),
-              workoutSetId: null,
-              exerciseId: String(item.payload.exerciseId ?? 'ex_bb_back_squat'),
-              videoPath: item.mediaPath,
-              provider: 'hybrid',
-              overallScore: review.overallScore,
-              safetyFlag: review.safetyFlag,
-              summary: review.summary,
-              strengths: review.strengths,
-              corrections: review.corrections,
-              repBreakdown: review.repBreakdown,
-              kinematicMetrics: (item.payload.kinematics as KinematicMetrics) ?? null,
-              createdAt: new Date().toISOString(),
-            });
-            db.updateAiTask(item.id, 'done', review as unknown as Record<string, unknown>);
-          }
+          const blob = new Blob([bytes.slice().buffer], { type: 'video/mp4' });
+          const review = await analyzeFormVideo(
+            blob,
+            {
+              exerciseName: String(item.payload.exerciseName ?? 'Exercise'),
+              weightKg: item.payload.weightKg ? Number(item.payload.weightKg) : undefined,
+              reps: item.payload.reps ? Number(item.payload.reps) : undefined,
+              kinematics: (item.payload.kinematics as KinematicMetrics) ?? null,
+            },
+            ai,
+          );
+          db.saveFormAnalysis({
+            id: uid('fa'),
+            workoutSetId: null,
+            exerciseId: String(item.payload.exerciseId ?? 'ex_bb_back_squat'),
+            videoPath: item.mediaPath,
+            provider: 'hybrid',
+            overallScore: review.overallScore,
+            safetyFlag: review.safetyFlag,
+            summary: review.summary,
+            strengths: review.strengths,
+            corrections: review.corrections,
+            repBreakdown: review.repBreakdown,
+            kinematicMetrics: (item.payload.kinematics as KinematicMetrics) ?? null,
+            createdAt: new Date().toISOString(),
+          });
+          db.updateAiTask(item.id, 'done', review as unknown as Record<string, unknown>);
         } catch (err) {
           db.updateAiTask(
             item.id,
@@ -410,9 +408,12 @@ export function FormLabSettingsView() {
         ))}
       </div>
 
-      {section === 'coach_api' && <CoachApiView />}
-      {section === 'settings' && <SettingsView />}
-      {section === 'form' && (
+      {/* Stays alive, so that a question that was asked, its photo and its answer are still here later */}
+      <div hidden={section !== 'coach_api'}>
+        <CoachApiView />
+      </div>
+      {activeTab === 'coach' && section === 'settings' && <SettingsView />}
+      {formShown && (
         <>
           <div className="bg-surface-900 border border-slate-800 rounded-2xl p-4 space-y-3">
             {selectedExercise && (
@@ -539,7 +540,7 @@ export function FormLabSettingsView() {
                   setRepsInput('');
                   setLatestResult(null);
                 }
-                setSelectedExId(ex.id);
+                setPickedExId(ex.id);
                 setPicking(false);
               }}
               onClose={() => setPicking(false)}

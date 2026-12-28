@@ -70,7 +70,11 @@ export function CoachApiView() {
   const [coachBanner, setCoachBanner] = useState<string | null>(null);
   const [rejectedNotices, setRejectedNotices] = useState<string[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  /** The question that got no answer can be sent again as it is, photo included. */
+  const [canResend, setCanResend] = useState(false);
   const photoRef = useRef<HTMLInputElement | null>(null);
+  /** Already on the phone, so sending it again does not store it twice. */
+  const storedPhoto = useRef<{ file: File; path: string } | null>(null);
 
   // Manual JSON bridge
   const [manualJsonText, setManualJsonText] = useState('');
@@ -88,9 +92,9 @@ export function CoachApiView() {
   const auditLog = useMemo(() => db.listCoachAuditLog(15), [db, version]);
   const slots = useMemo(() => db.getActiveCycleTemplate().slots, [db, version]);
 
-  useEffect(() => {
-    setConfig(db.getCoachConnectionConfig());
-  }, [db, version]);
+  // Only when the stored settings changed: other changes must not wipe a key that is being typed
+  const storedConfig = JSON.stringify(db.getCoachConnectionConfig());
+  useEffect(() => setConfig(JSON.parse(storedConfig) as CoachConnectionConfig), [storedConfig]);
 
   const handleTestConnection = async () => {
     setTestingConn(true);
@@ -126,13 +130,17 @@ export function CoachApiView() {
 
     setSending(true);
     setErrorMsg(null);
+    setCanResend(false);
     setCoachBanner(null);
     setRejectedNotices([]);
 
     try {
       let savedImgPath: string | null = null;
       if (attachedFile) {
-        savedImgPath = await saveMediaBlob('photo', attachedFile);
+        if (storedPhoto.current?.file !== attachedFile) {
+          storedPhoto.current = { file: attachedFile, path: await saveMediaBlob('photo', attachedFile) };
+        }
+        savedImgPath = storedPhoto.current.path;
       }
 
       const res = await requestCoachProposals({
@@ -155,6 +163,7 @@ export function CoachApiView() {
       refresh();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
+      setCanResend(true);
     } finally {
       setSending(false);
     }
@@ -169,6 +178,7 @@ export function CoachApiView() {
 
   const handleIngestManualJson = () => {
     setErrorMsg(null);
+    setCanResend(false);
     setRejectedNotices([]);
     try {
       const parsed = JSON.parse(manualJsonText);
@@ -284,7 +294,16 @@ export function CoachApiView() {
           ))}
         </div>
       )}
-      {errorMsg && <p role="alert" className="text-xs bg-rose-500/10 text-rose-200 rounded-2xl p-3.5">{errorMsg}</p>}
+      {errorMsg && (
+        <div role="alert" className="text-xs bg-rose-500/10 text-rose-200 rounded-2xl p-3.5 space-y-2.5">
+          <p>{errorMsg}</p>
+          {canResend && (
+            <button type="button" onClick={() => void handleSendToCoach()} className={`${quietButton} w-full`}>
+              <RotateCcw className="w-4 h-4 text-emerald-400" /> {t(lang, 'tryAgain')}
+            </button>
+          )}
+        </div>
+      )}
 
       {pendingProposals.map((prop) => (
         <PendingProposalCard

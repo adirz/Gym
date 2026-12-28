@@ -232,6 +232,16 @@ export class GymDatabase {
       this.schedulePersist();
     }
     this.ensurePlans(now);
+    this.ensureDayOrder();
+  }
+
+  /** Days cannot be moved in the app, so their order is always that of the built-in plan. */
+  private ensureDayOrder(): void {
+    const stored = new Map(queryAll(this.db, `SELECT id, slot_order FROM cycle_slots`).map((r) => [String(r.id), Number(r.slot_order)]));
+    const moved = PLANS.flatMap((p) => p.slots).filter((s) => stored.has(s.id) && stored.get(s.id) !== s.slotOrder);
+    if (moved.length === 0) return;
+    for (const s of moved) this.db.run(`UPDATE cycle_slots SET slot_order = ? WHERE id = ?`, [s.slotOrder, s.id]);
+    this.schedulePersist();
   }
 
   private upgradeFrom(version: number, now: string): void {
@@ -1937,6 +1947,11 @@ export class GymDatabase {
     this.schedulePersist();
   }
 
+  deleteAiTask(id: string): void {
+    this.db.run(`DELETE FROM ai_queue WHERE id = ?`, [id]);
+    this.schedulePersist();
+  }
+
   // ==================== COACH API CONFIG, PROPOSALS & AUDIT ====================
   getCoachConnectionConfig(): CoachConnectionConfig {
     const profile = this.getUserProfile();
@@ -2239,6 +2254,7 @@ export class GymDatabase {
     this.keepSecrets(secrets);
     this.upgradeFrom(parsed.schemaVersion ?? 1, now);
     this.ensurePlans(now);
+    this.ensureDayOrder();
     this.schedulePersist();
   }
 }

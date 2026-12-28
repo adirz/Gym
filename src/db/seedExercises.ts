@@ -1686,6 +1686,9 @@ export interface DefaultSlotDef {
  * - 2-3 cardio days (easy, intervals, light recovery)
  * - 1 Full Rest / Mobility Day
  *
+ * Cardio works the legs as well, so no leg day and no cardio day directly follow each other: there is
+ * always an upper-body or rest day in between. The numbers in the ids are the order of older versions.
+ *
  * Every lifting day ends with direct abs or oblique work. Sets per muscle are checked against
  * MUSCLE_SET_TARGETS_10D in seedPlans.test.ts, so edits that unbalance the plan fail the tests.
  */
@@ -1711,8 +1714,23 @@ export const DEFAULT_CYCLE_SLOTS: DefaultSlotDef[] = [
     ],
   },
   {
-    id: 'slot_2_s2_pull',
+    id: 'slot_3_a1_z2',
     slotOrder: 2,
+    label: 'A1 · Easy Cardio',
+    modality: 'aerobic_z2',
+    targetMuscles: ['cardio_system'],
+    targetRepMin: 1,
+    targetRepMax: 1,
+    targetRpe: 6.0,
+    defaultRestSec: 0,
+    aerobicTargetMin: 40,
+    exercises: [
+      { exerciseId: 'ex_treadmill_incline', defaultSets: 1, repMin: 1, repMax: 1, isPrimaryLift: true },
+    ],
+  },
+  {
+    id: 'slot_2_s2_pull',
+    slotOrder: 3,
     label: 'S2 · Heavy Pull',
     modality: 'strength_heavy',
     targetMuscles: ['lats', 'upper_back', 'rear_delts', 'biceps', 'abs'],
@@ -1728,21 +1746,6 @@ export const DEFAULT_CYCLE_SLOTS: DefaultSlotDef[] = [
       { exerciseId: 'ex_bb_curl', defaultSets: 3, repMin: 6, repMax: 8, isPrimaryLift: false },
       { exerciseId: 'ex_hammer_curl', defaultSets: 2, repMin: 8, repMax: 10, isPrimaryLift: false },
       { exerciseId: 'ex_hanging_leg_raise', defaultSets: 3, repMin: 10, repMax: 15, isPrimaryLift: false },
-    ],
-  },
-  {
-    id: 'slot_3_a1_z2',
-    slotOrder: 3,
-    label: 'A1 · Easy Cardio',
-    modality: 'aerobic_z2',
-    targetMuscles: ['cardio_system'],
-    targetRepMin: 1,
-    targetRepMax: 1,
-    targetRpe: 6.0,
-    defaultRestSec: 0,
-    aerobicTargetMin: 40,
-    exercises: [
-      { exerciseId: 'ex_treadmill_incline', defaultSets: 1, repMin: 1, repMax: 1, isPrimaryLift: true },
     ],
   },
   {
@@ -1778,8 +1781,23 @@ export const DEFAULT_CYCLE_SLOTS: DefaultSlotDef[] = [
     exercises: [],
   },
   {
-    id: 'slot_6_h1_push',
+    id: 'slot_8_a2_hiit',
     slotOrder: 6,
+    label: 'A2 · Conditioning Intervals',
+    modality: 'aerobic_hiit',
+    targetMuscles: ['cardio_system'],
+    targetRepMin: 1,
+    targetRepMax: 1,
+    targetRpe: 8.5,
+    defaultRestSec: 0,
+    aerobicTargetMin: 22,
+    exercises: [
+      { exerciseId: 'ex_assault_bike_hiit', defaultSets: 1, repMin: 1, repMax: 1, isPrimaryLift: true },
+    ],
+  },
+  {
+    id: 'slot_6_h1_push',
+    slotOrder: 7,
     label: 'H1 · High-Rep Push',
     modality: 'hypertrophy_high_rep',
     targetMuscles: ['mid_chest', 'upper_chest', 'side_delts', 'triceps', 'obliques', 'abs'],
@@ -1798,42 +1816,8 @@ export const DEFAULT_CYCLE_SLOTS: DefaultSlotDef[] = [
     ],
   },
   {
-    id: 'slot_7_h2_pull',
-    slotOrder: 7,
-    label: 'H2 · High-Rep Pull',
-    modality: 'hypertrophy_high_rep',
-    targetMuscles: ['lats', 'upper_back', 'rear_delts', 'biceps', 'obliques'],
-    targetRepMin: 10,
-    targetRepMax: 15,
-    targetRpe: 8.5,
-    defaultRestSec: 75,
-    aerobicTargetMin: 20,
-    exercises: [
-      { exerciseId: 'ex_lat_pulldown', defaultSets: 4, repMin: 10, repMax: 14, isPrimaryLift: true },
-      { exerciseId: 'ex_pin_seated_row', defaultSets: 4, repMin: 10, repMax: 14, isPrimaryLift: true },
-      { exerciseId: 'ex_db_rear_delt_fly', defaultSets: 4, repMin: 12, repMax: 15, isPrimaryLift: false },
-      { exerciseId: 'ex_db_incline_curl', defaultSets: 3, repMin: 10, repMax: 14, isPrimaryLift: false },
-      { exerciseId: 'ex_russian_twist', defaultSets: 3, repMin: 20, repMax: 30, isPrimaryLift: false },
-    ],
-  },
-  {
-    id: 'slot_8_a2_hiit',
-    slotOrder: 8,
-    label: 'A2 · Conditioning Intervals',
-    modality: 'aerobic_hiit',
-    targetMuscles: ['cardio_system'],
-    targetRepMin: 1,
-    targetRepMax: 1,
-    targetRpe: 8.5,
-    defaultRestSec: 0,
-    aerobicTargetMin: 22,
-    exercises: [
-      { exerciseId: 'ex_assault_bike_hiit', defaultSets: 1, repMin: 1, repMax: 1, isPrimaryLift: true },
-    ],
-  },
-  {
     id: 'slot_9_h3_legs',
-    slotOrder: 9,
+    slotOrder: 8,
     label: 'H3 · High-Rep Legs & Core',
     modality: 'hypertrophy_high_rep',
     targetMuscles: ['quads', 'hamstrings', 'glutes', 'calves', 'lower_back', 'abs'],
@@ -1850,6 +1834,25 @@ export const DEFAULT_CYCLE_SLOTS: DefaultSlotDef[] = [
       { exerciseId: 'ex_leg_press_calf_raise', defaultSets: 4, repMin: 15, repMax: 20, isPrimaryLift: false },
       { exerciseId: 'ex_back_extension', defaultSets: 2, repMin: 12, repMax: 15, isPrimaryLift: false },
       { exerciseId: 'ex_hanging_twist_raise', defaultSets: 3, repMin: 10, repMax: 15, isPrimaryLift: false },
+    ],
+  },
+  {
+    id: 'slot_7_h2_pull',
+    slotOrder: 9,
+    label: 'H2 · High-Rep Pull',
+    modality: 'hypertrophy_high_rep',
+    targetMuscles: ['lats', 'upper_back', 'rear_delts', 'biceps', 'obliques'],
+    targetRepMin: 10,
+    targetRepMax: 15,
+    targetRpe: 8.5,
+    defaultRestSec: 75,
+    aerobicTargetMin: 20,
+    exercises: [
+      { exerciseId: 'ex_lat_pulldown', defaultSets: 4, repMin: 10, repMax: 14, isPrimaryLift: true },
+      { exerciseId: 'ex_pin_seated_row', defaultSets: 4, repMin: 10, repMax: 14, isPrimaryLift: true },
+      { exerciseId: 'ex_db_rear_delt_fly', defaultSets: 4, repMin: 12, repMax: 15, isPrimaryLift: false },
+      { exerciseId: 'ex_db_incline_curl', defaultSets: 3, repMin: 10, repMax: 14, isPrimaryLift: false },
+      { exerciseId: 'ex_russian_twist', defaultSets: 3, repMin: 20, repMax: 30, isPrimaryLift: false },
     ],
   },
   {

@@ -3,7 +3,7 @@ import { buildReadOnlyContextSnapshot, ingestCoachResponse } from '../api/coachG
 import { SYSTEM_PROMPT, buildAnswerSchema, buildUserText, toCoachResponse } from '../api/coachPrompt';
 import { COACH_API_VERSION, DEFAULT_COACH_PERMISSIONS, type CoachApiRequest } from '../api/protocol';
 import { GymDatabase } from '../db/database';
-import { askAi, checkAi, toOpenAiSchema, type AiQuestion } from './askAi';
+import { askAi, askPatiently, checkAi, toOpenAiSchema, type AiQuestion } from './askAi';
 import { AI_PROVIDERS, activeAi, aiConnection, type AiConnection, type AiProvider } from './providers';
 
 const ANSWER = {
@@ -155,6 +155,66 @@ describe('request details', () => {
 
     const answer = await askAi(ai('openai'), question, record(openAiStyle('{"coachMessage":"Hi","insights":null,"trainingChanges":[{"newSets":null,"action":"x"}]}')));
     expect(answer).toEqual({ coachMessage: 'Hi', trainingChanges: [{ action: 'x' }] });
+  });
+});
+
+describe('asking again', () => {
+  const wait = async () => {};
+  const busy = json({ error: { code: 503, message: 'The model is overloaded.', status: 'UNAVAILABLE' } }, 503);
+  const quota = (quotaId: string) =>
+    json({ error: { code: 429, message: 'You exceeded your current quota', status: 'RESOURCE_EXHAUSTED', details: [{ violations: [{ quotaId }] }, { retryDelay: '21s' }] } }, 429);
+  const offline = () => { throw new TypeError('Failed to fetch'); };
+  const slow = () => { throw new DOMException('timed out', 'TimeoutError'); };
+  /** Answers with each of these in turn. */
+  const inTurn = (...answers: (() => Response)[]) => {
+    let i = 0;
+    return record(() => answers[i++]());
+  };
+  const models = () => sent.map((s) => /models\/([^:]+)/.exec(s.url)?.[1]);
+  const [flash, lite] = AI_PROVIDERS.gemini.models.map((m) => m.id);
+
+  it.each([['overloaded', busy], ['too slow', slow]])('asks another Gemini model when the chosen one is %s', async (_, problem) => {
+    const tries: number[] = [];
+    const answer = await askPatiently(ai('gemini'), question, { fetchFn: inTurn(problem, gemini('{"a":1}')), wait, onTry: (n) => tries.push(n) });
+    expect(answer).toEqual({ a: 1 });
+    expect(models()).toEqual([flash, lite]);
+    expect(tries).toEqual([1, 2]);
+  });
+
+  it('stays with the chosen model when only the connection dropped', async () => {
+    await askPatiently(ai('gemini'), question, { fetchFn: inTurn(offline, offline, gemini('{}')), wait });
+    expect(models()).toEqual([flash, flash, flash]);
+  });
+
+  it('waits out a limit per minute, and goes around a used up day with the other model', async () => {
+    const waited: number[] = [];
+    const count = async (ms: number) => { waited.push(ms); };
+    await askPatiently(ai('gemini'), question, { fetchFn: inTurn(quota('GenerateRequestsPerMinutePerProjectPerModel-FreeTier'), gemini('{}')), wait: count });
+    expect(waited).toEqual([21_000]);
+    await askPatiently(ai('gemini'), question, { fetchFn: inTurn(quota('GenerateRequestsPerDayPerProjectPerModel-FreeTier'), busy, gemini('{}')), wait });
+    expect(models()).toEqual([flash, lite, lite]);
+  });
+
+  it('gives up after three tries with the reason the chosen model gave', async () => {
+    await expect(askPatiently(ai('gemini'), question, { fetchFn: inTurn(busy, offline, offline), wait })).rejects.toThrow(/overloaded/);
+    expect(sent).toHaveLength(3);
+    const noSuchModel = json({ error: { message: 'model not found' } }, 404);
+    await expect(askPatiently(ai('gemini'), question, { fetchFn: inTurn(busy, noSuchModel), wait })).rejects.toThrow(/overloaded/);
+  });
+
+  it('does not ask again when the key is wrong or the balance is empty', async () => {
+    const wrongKey = json({ error: { message: 'Incorrect API key provided' } }, 401);
+    await expect(askPatiently(ai('openai'), question, { fetchFn: inTurn(wrongKey), wait })).rejects.toThrow(/did not accept/);
+    const empty = json({ error: { message: 'depleted', code: 'credit_balance_exhausted' } }, 429);
+    await expect(askPatiently(ai('openai'), question, { fetchFn: inTurn(empty), wait })).rejects.toThrow(/used up/);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('keeps the thinking of Gemini short, except for hard questions', async () => {
+    await askAi(ai('gemini'), question, record(gemini('{}')));
+    expect(sent[0].body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'low' });
+    await askAi(ai('gemini'), { ...question, hard: true }, record(gemini('{}')));
+    expect(sent[0].body.generationConfig).not.toHaveProperty('thinkingConfig');
   });
 });
 

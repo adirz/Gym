@@ -1250,6 +1250,7 @@ export function ActiveWorkoutView() {
         <ExercisePicker
           title={t(lang, 'addExerciseMid')}
           exclude={[...blocks.map((b) => b.exercise.id), ...aerobicBlocks.map((a) => a.exercise.id)]}
+          recommendFor={{ slot: activePlan.slot, items: blocks.map((b) => ({ exercise: b.exercise, sets: b.sets.length })) }}
           onPick={handleAddExtraExercise}
           onClose={() => setShowAddExercise(false)}
         />

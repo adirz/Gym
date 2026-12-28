@@ -19,6 +19,7 @@ import { PlanView } from './components/PlanView';
 import { ProgressView } from './components/ProgressView';
 import { TodayView } from './components/TodayView';
 import { useApp, type AppTab } from './context/AppContext';
+import { usePhotos } from './context/PhotoContext';
 import { t, type TranslationKey } from './i18n/translations';
 
 const NAV_ITEMS: { id: AppTab; labelKey: TranslationKey; icon: typeof Sparkles }[] = [
@@ -47,7 +48,13 @@ export default function App() {
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
+  const [coachOpened, setCoachOpened] = useState(false);
+  useEffect(() => {
+    if (activeTab === 'coach') setCoachOpened(true);
+  }, [activeTab]);
+  const failedPhotos = usePhotos().jobs.filter((j) => j.state === 'failed').length;
   const pendingProposalsCount = db.listCoachProposals('pending').length;
+  const badges: Partial<Record<AppTab, number>> = { coach: pendingProposalsCount, library: failedPhotos };
   void version;
   useBackButton(() => {
     if (activeTab === 'today') return false;
@@ -116,7 +123,12 @@ export default function App() {
         {activeTab === 'progress' && <ProgressView />}
         {activeTab === 'plan' && <PlanView />}
         {activeTab === 'library' && <LibraryView />}
-        {activeTab === 'coach' && <FormLabSettingsView />}
+        {/* So does a question to the AI: leaving this tab must not lose it */}
+        {(coachOpened || activeTab === 'coach') && (
+          <div hidden={activeTab !== 'coach'}>
+            <FormLabSettingsView />
+          </div>
+        )}
       </main>
 
       {/* Android-Style Fixed Bottom Navigation */}
@@ -139,11 +151,11 @@ export default function App() {
                   {showLiveDot && (
                     <span className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
                   )}
-                  {item.id === 'coach' && pendingProposalsCount > 0 && (
+                  {badges[item.id] ? (
                     <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-slate-950 text-3xs font-extrabold flex items-center justify-center">
-                      {pendingProposalsCount}
+                      {badges[item.id]}
                     </span>
-                  )}
+                  ) : null}
                 </div>
                 <span className="max-w-full truncate text-nav font-semibold">{t(lang, item.labelKey)}</span>
               </button>

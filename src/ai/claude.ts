@@ -1,19 +1,20 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { DECLINED, NO_ANSWER, parseAnswer, type AiQuestion } from './askAi';
+import { DECLINED, NO_ANSWER, PassingError, parseAnswer, type AiQuestion, TIMEOUT_MS } from './askAi';
 import type { AiConnection } from './providers';
 
 // The SDK blocks browsers because a website would show its owner's key to every visitor.
 // Here the key is the user's own and never leaves their phone except to Anthropic.
-const connect = (ai: AiConnection, fetchFn: typeof fetch) =>
-  new Anthropic({ apiKey: ai.apiKey, dangerouslyAllowBrowser: true, fetch: (url, init) => fetchFn(url, init) });
+const connect = (ai: AiConnection, fetchFn: typeof fetch, timeout = TIMEOUT_MS) =>
+  new Anthropic({ apiKey: ai.apiKey, dangerouslyAllowBrowser: true, timeout, fetch: (url, init) => fetchFn(url, init) });
 
 function explain(err: unknown): Error {
   if (err instanceof Anthropic.AuthenticationError) return new Error('Claude did not accept this API key. Copy it again from the Claude Console.');
-  if (err instanceof Anthropic.PaymentRequiredError) return new Error('Your Claude credit or usage limit is used up. Check Billing in the Claude Console.');
+  if (err instanceof Anthropic.PaymentRequiredError) return new PassingError('Your Claude credit or usage limit is used up. Check Billing in the Claude Console.', 'limit');
   if (err instanceof Anthropic.PermissionDeniedError) return new Error(`This API key may not do that. Claude says: ${err.message}`);
-  if (err instanceof Anthropic.RateLimitError) return new Error('Your Claude limit is reached for now. Wait a minute, or check your spending limit in the Claude Console.');
-  if (err instanceof Anthropic.InternalServerError) return new Error('Claude is overloaded right now. Try again in a minute.');
-  if (err instanceof Anthropic.APIConnectionError) return new Error('No connection to Claude. Check your internet; workouts keep working without it.');
+  if (err instanceof Anthropic.RateLimitError) return new PassingError('Your Claude limit is reached for now. Wait a minute, or check your spending limit in the Claude Console.', 'busy');
+  if (err instanceof Anthropic.InternalServerError) return new PassingError('Claude is overloaded right now. Try again in a minute.', 'busy');
+  if (err instanceof Anthropic.APIConnectionTimeoutError) return new PassingError('Claude took too long to answer. Try again.', 'slow');
+  if (err instanceof Anthropic.APIConnectionError) return new PassingError('No connection to Claude. Check your internet; workouts keep working without it.', 'offline');
   if (err instanceof Anthropic.APIError) return new Error(`Claude could not answer: ${err.message}`);
   return err instanceof Error ? err : new Error(String(err));
 }
@@ -35,7 +36,7 @@ export async function askClaude(ai: AiConnection, question: AiQuestion, fetchFn:
   );
   let message: Anthropic.Beta.BetaMessage;
   try {
-    message = await connect(ai, fetchFn)
+    message = await connect(ai, fetchFn, question.timeoutMs)
       .beta.messages.stream({
         model: ai.model,
         max_tokens: 16_000,

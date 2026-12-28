@@ -114,10 +114,15 @@ export function calendarDaysBetween(fromIso: string, toIso: string): number {
   return Math.round(day(toIso) - day(fromIso));
 }
 
+const isCardioDay = (slot: CycleSlot) => slot.modality === 'aerobic_z2' || slot.modality === 'aerobic_hiit';
+/** Walking, cycling and rowing work the legs too. */
+export const loadsLegs = (slot: CycleSlot) => trainsLegs(slot) || isCardioDay(slot);
+
 /**
  * The day of the plan that is due: the first one of this round that has not been done. A day that
- * was skipped comes back, instead of being lost until the next round. Rest days pass by themselves,
- * because nobody logs them: every calendar day without training counts as one.
+ * was skipped comes back, instead of being lost until the next round. Cardio only comes back where
+ * the legs are free the day before and the day after. Rest days pass by themselves, because nobody
+ * logs them: every calendar day without training counts as one.
  */
 export function nextPlanDay(
   slots: CycleSlot[],
@@ -150,10 +155,16 @@ export function nextPlanDay(
     done.add(id);
   });
   if (done.size === training.length) done = new Set();
-  const next = training.find((s) => !done.has(s.id))!;
 
   const last = inPlan[inPlan.length - 1];
   const lastIndex = ordered.findIndex((s) => s.id === last.cycleSlotId);
+  const legsYesterday = loadsLegs(ordered[lastIndex]) && calendarDaysBetween(last.startedAt, nowIso) <= 1;
+  const left = training.filter((s) => !done.has(s.id));
+  const next =
+    left.find((s, i) => {
+      const skippedCardio = done.size > 0 && isCardioDay(s) && ordered.indexOf(s) < lastIndex;
+      return !skippedCardio || !(legsYesterday || (left[i + 1] && loadsLegs(left[i + 1])));
+    }) ?? training[0];
   // Rest days that directly follow the last training day
   const following = [...ordered.slice(lastIndex + 1), ...ordered.slice(0, lastIndex)];
   const nextTraining = following.find((s) => s.modality !== 'rest') ?? training[0];
@@ -163,7 +174,7 @@ export function nextPlanDay(
   return next === nextTraining && daysOff >= 0 && daysOff < restDays.length ? restDays[daysOff] : next;
 }
 
-/** Easy cardio to add after an upper-body day while the 10-day total is behind. */
+/** Easy cardio to add after an upper-body day while the 10-day total is behind. The day says how much; 0 means none. */
 export function finisherMinutes(
   slot: CycleSlot,
   aerobicDone10d: number,
@@ -173,10 +184,10 @@ export function finisherMinutes(
   const lifting = slot.modality === 'strength_heavy' || slot.modality === 'hypertrophy_high_rep';
   const behind = (aerobicTarget10d - aerobicDone10d) / Math.max(30, aerobicTarget10d);
   if (!lifting || trainsLegs(slot) || behind <= 0.25 || availableMinutes < 55) return 0;
-  return slot.aerobicTargetMin > 0 ? slot.aerobicTargetMin : 15;
+  return slot.aerobicTargetMin;
 }
 
-const trainsLegs = (slot: CycleSlot) =>
+export const trainsLegs = (slot: CycleSlot) =>
   slot.targetMuscles.includes('quads') || slot.targetMuscles.includes('hamstrings');
 
 /**

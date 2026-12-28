@@ -120,6 +120,10 @@ export function TodayView() {
   const readinessPct = Math.round(readiness.computedMultiplier * 100);
   const inProgress = activePlan !== null && !workoutSaved;
   const nextDay = days.slice(1).find((d) => d.plan);
+  // As the plan goes on from the suggested day, because a list of days is read as a calendar
+  const inPlanOrder = [...rankedSlots].sort((a, b) => a.slot.slotOrder - b.slot.slotOrder);
+  const suggestedAt = inPlanOrder.indexOf(rankedSlots[0]);
+  const comingSlots = [...inPlanOrder.slice(suggestedAt), ...inPlanOrder.slice(0, suggestedAt)];
   const nextTraining = rankedSlots.find((r) => r.slot.modality !== 'rest');
 
   return (
@@ -299,7 +303,7 @@ export function TodayView() {
               ))}
             </div>
             <div className="space-y-1.5">
-              {rankedSlots.map((r, i) => {
+              {comingSlots.map((r, i) => {
                 const on = r === selected;
                 return (
                   <button
@@ -316,7 +320,9 @@ export function TodayView() {
                       {i === 0 && <span className="text-emerald-300">{t(lang, 'bestFit')} · </span>}
                       {r.daysSinceLastDone === null
                         ? t(lang, 'freshSlot')
-                        : tf(lang, 'daysAgo', { n: Math.round(r.daysSinceLastDone) })}
+                        : Math.round(r.daysSinceLastDone) === 1
+                          ? t(lang, 'dayAgo')
+                          : tf(lang, 'daysAgo', { n: Math.round(r.daysSinceLastDone) })}
                     </span>
                   </button>
                 );
@@ -403,6 +409,7 @@ export function TodayView() {
         <ExercisePicker
           title={t(lang, 'addExercise')}
           exclude={items.map((x) => x.exercise.id)}
+          recommendFor={{ slot: selected.slot, items: items.map((x) => ({ exercise: x.exercise, sets: x.prescribedSets })) }}
           onPick={handleAdd}
           onClose={() => setAdding(false)}
         />

@@ -6,6 +6,7 @@ An offline-first Android app (also usable in the browser) for adaptive strength,
 
 - **Nine Training Plans**: from three full-body days a week to six push/pull/legs days, short workouts, a cardio plan, a dumbbells-only plan and the 10-day balance. Every plan covers all muscles, and every lifting day has direct abs or obliques work. Switch under **Plan → Change plan**; history and your own changes to each plan are kept.
 - **Quick Start**: **Today** shows the next workout of your plan, ready to start with one tap. Before starting you can change its exercises, order, sets, reps, weight and rest for that day, or start an empty workout and add exercises as you go. Permanent changes are made in the **Plan** tab.
+- **Recommended Exercises**: adding an exercise opens on a list for that day. It favors muscles that are short of sets and spares those the next day trains, with the reason next to each. It works offline; **Ask the AI** gives its own picks, for a wish such as "something for grip".
 - **Search**: finds exercises by name, nickname, muscle or equipment, in English and Hebrew, and forgives typing mistakes. The Form Lab, Swap, Add exercise and Machines screens all use it.
 - **Text Size**: four sizes under **Settings → Text size and language**.
 - **On-Device Adaptive Auto-Adjustment**:
@@ -22,9 +23,9 @@ An offline-first Android app (also usable in the browser) for adaptive strength,
 - **100% Local-First SQLite Storage**: Runs SQLite 3 compiled to WebAssembly (`sql.js`) saved on the phone (in the browser version: OPFS with IndexedDB fallback) plus 1-tap `.sqlite` and `.json` backup/restore. The `.json` holds only what is yours, not the built-in exercises and plans.
 - **Readable by Any AI**: **Settings → For any AI** shares your training as a short text, a few kilobytes for a workout. The AI in the **Coach** tab gets the same text by itself.
 - **Machine Discovery & Equivalent Alternatives**:
-  - Search 99 built-in exercises, machines, and cardio modalities offline, or **snap a photo of a gym machine** to have your AI identify and add it.
+  - Search 99 built-in exercises, machines, and cardio modalities offline, or **snap a photo of a gym machine** to have your AI identify and add it. The photo is saved first: when the AI is busy or the connection drops, the app tries again by itself, also after a restart, and **Try again** never needs a new photo.
   - **Swap** ranks biomechanically equivalent alternatives available at your active gym profile and auto-translates the weight.
-- **Any AI as Your Coach**: Claude, ChatGPT, Grok or Gemini, with your own API key. Every plan change it suggests waits for your approval.
+- **Any AI as Your Coach**: Claude, ChatGPT, Grok or Gemini, with your own API key. Every plan change it suggests waits for your approval. When the service is busy or slow, the app asks up to three times; with Gemini, the second try goes to another Gemini model.
 - **Exercise Demos**: every exercise has its own 3D-view sketch of the lifter, the real machine and the load; tap it to play the movement on a loop, with muscles and form cues. Works offline.
 - **New Exercises Get a Drawing Too**: when your AI adds an exercise, it also draws it with [Gym-illustration-maker](https://github.com/adirz/Gym-illustration-maker), looks at the result and corrects itself. That takes 2 to 5 questions. **Correct with AI** under any demo changes a drawing the way you describe.
 - **Hybrid Video Form Coaching**:
@@ -86,11 +87,12 @@ npm run preview
 | Length of a workout | `src/engine/pace.ts` |
 | What is learned from a workout | `src/engine/learning.ts` |
 | Next 10 days | `src/engine/forecast.ts` |
+| Recommended exercises | `src/engine/recommend.ts` |
 | Text for an AI | `src/engine/trainingLog.ts` |
 
 - To start from your own training log instead of careful guesses, copy `src/db/startingPoint.example.ts` to `src/db/startingPoint.local.ts` and fill in your numbers before building. Git ignores that file. The APK contains the numbers, so do not share an APK built with it; `scripts/release-apk.sh` builds one without them.
 - A set counts 1 for a main muscle, 0.5 for a helper and 0.25 for a stabilizer.
-- `src/db/seedPlans.test.ts` fails when a change to a plan or to a muscle map takes a muscle out of its target range.
+- `src/db/seedPlans.test.ts` fails when a change to a plan or to a muscle map takes a muscle out of its target range, or when the 10-day plan works the legs two days in a row, cardio included.
 - An upgrade from an older version keeps logged workouts and any plan day you edited. **Plan → Undo all my changes to this plan** puts the original days back.
 
 ## Choose Your AI

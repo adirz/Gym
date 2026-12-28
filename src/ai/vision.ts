@@ -11,8 +11,8 @@ import {
   type ResistanceProfile,
   type SafetyFlag,
 } from '../types/domain';
-import { askAi, type AiQuestion, type Json } from './askAi';
-import { blobToBase64, compressImageFile, extractVideoFrames } from './media';
+import { askAi, askPatiently, type AiQuestion, type Json, type Patience } from './askAi';
+import { blobToBase64, extractVideoFrames } from './media';
 import type { AiConnection } from './providers';
 
 /** Machine photos and form videos, answered by whichever AI the user chose. */
@@ -91,13 +91,13 @@ const REVIEW_SCHEMA = object({
 
 /** Identifies a gym machine from a photo and describes it as an exercise, ready to confirm and save. */
 export async function identifyMachineFromPhoto(
-  imageFile: Blob,
+  photo: { mimeType: string; base64: string },
   existingExercises: Exercise[],
   ai: AiConnection,
-): Promise<{ result: IdentifiedMachineResult; compressedBlob: Blob }> {
-  const { blob, base64, mimeType } = await compressImageFile(imageFile, 1024, 0.82);
+  patience?: Patience,
+): Promise<IdentifiedMachineResult> {
   const catalog = existingExercises.map((e) => `${e.id}: ${e.name} [${e.movementPattern}, ${e.equipmentType}]`).join('\n');
-  const result = await askAi(ai, {
+  const question: AiQuestion = {
     system: 'You are a strength and conditioning equipment expert who describes gym equipment for a workout tracker.',
     text: `Identify the gym machine or exercise equipment in this photo and describe how to log it.
 If it clearly matches an exercise in the catalog below, give that ID as matchedExistingExerciseId.
@@ -105,10 +105,12 @@ Muscle names may only be: ${ALL_MUSCLE_GROUPS.join(', ')} (cardio machines: card
 
 Catalog:
 ${catalog}`,
-    images: [{ mimeType, base64 }],
+    images: [photo],
     schema: MACHINE_SCHEMA,
-  });
-  return { result: result as IdentifiedMachineResult, compressedBlob: blob };
+    // An answer takes seconds. After a minute another try is quicker than more waiting.
+    timeoutMs: 60_000,
+  };
+  return (await askPatiently(ai, question, patience)) as IdentifiedMachineResult;
 }
 
 /**
@@ -154,6 +156,7 @@ ${howShown} Give:
 - repBreakdown: brief notes per rep, noting where fatigue made the form drift`,
     ...clip,
     schema: REVIEW_SCHEMA,
+    hard: true,
   });
   return result as FormReviewResult;
 }

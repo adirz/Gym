@@ -1,4 +1,4 @@
-import { askAi, checkAi } from '../ai/askAi';
+import { askPatiently, checkAi } from '../ai/askAi';
 import { compressImageFile } from '../ai/media';
 import { AI_PROVIDERS, aiConnection, isAiProvider, type AiProvider } from '../ai/providers';
 import type { GymDatabase } from '../db/database';
@@ -275,11 +275,12 @@ export async function requestCoachProposals(params: {
     rawResponse = await res.json();
   } else if (isAiProvider(config.mode)) {
     source = imageAttachment ? 'photo_vision' : AI_SOURCES[config.mode];
-    const answer = await askAi(aiConnection(config, config.mode), {
+    const answer = await askPatiently(aiConnection(config, config.mode), {
       system: SYSTEM_PROMPT,
       text: buildUserText({ request, language: db.getUserProfile().language }),
       images: imageAttachment && [imageAttachment],
       schema: buildAnswerSchema({ request, scopes: config.permissions }),
+      timeoutMs: 90_000,
     });
     rawResponse = toCoachResponse(answer);
   } else if (config.mode === 'claude_subscription') {

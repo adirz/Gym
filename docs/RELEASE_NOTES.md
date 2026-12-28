@@ -6,6 +6,8 @@ The Android app, ready to install. It works on Android 5.1 and later.
 Updating: install the new file over the old one. Your workouts stay.
 
 New in this version:
-- Every exercise has a new drawing, made with [Gym-illustration-maker](https://github.com/adirz/Gym-illustration-maker).
-- When your AI adds an exercise, it draws it too. **Correct with AI** under a demo changes a drawing.
-- Backups now also contain your starting strength.
+- **Machine photos are kept.** If the AI is busy, slow or offline, the app tries again by itself, also after you switch tabs or close it. **Try again** uses the same photo.
+- **Gemini answers faster**, and another Gemini model steps in when the first one is busy.
+- **Cardio you remove stays removed.** The Plan tab now shows the cardio at the end of each upper-body day, and you can change it there.
+- **Recommended exercises** when you add one: from your plan, or from your AI.
+- **The 10-day plan has a new order**, so leg days and cardio are never next to each other. Your changes to the plan stay.
