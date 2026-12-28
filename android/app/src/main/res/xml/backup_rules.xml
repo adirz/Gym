@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's own backup (up to Android 11): the workouts, without the saved AI keys. -->
+<full-backup-content>
+    <include domain="file" path="ironpulse.sqlite" />
+</full-backup-content>

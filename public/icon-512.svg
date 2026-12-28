@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="116" fill="#090d16"/>
+  <rect x="32" y="32" width="448" height="448" rx="96" fill="#0f1624" stroke="#10b981" stroke-width="10" stroke-opacity="0.4"/>
+  <g fill="none" stroke="#10b981" stroke-width="28" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="118" y1="256" x2="394" y2="256"/>
+    <rect x="90" y="170" width="48" height="172" rx="16" fill="#10b981"/>
+    <rect x="374" y="170" width="48" height="172" rx="16" fill="#10b981"/>
+    <rect x="154" y="202" width="32" height="108" rx="10" fill="#34d399" stroke="none"/>
+    <rect x="326" y="202" width="32" height="108" rx="10" fill="#34d399" stroke="none"/>
+  </g>
+  <polyline points="182,256 218,256 240,192 272,320 294,256 330,256" fill="none" stroke="#f8fafc" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

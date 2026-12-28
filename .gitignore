@@ -1,0 +1,21 @@
+# Private: own training log and machine weights. Builds contain them too, so neither is shared.
+*.local.*
+*.apk
+*.aab
+dist/
+
+# Keys and codes
+.env*
+*.keystore
+*.jks
+claude-pairing-code
+
+# Downloaded or generated
+node_modules/
+.android-tools/
+public/sql-wasm.wasm
+*.log
+
+# Backups of the app
+*.sqlite
+ironpulse*.json

@@ -1,0 +1,51 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    font-size: calc(1rem * var(--text-scale, 1));
+  }
+  /* The app draws its own + and - buttons */
+  input[type='number'] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+  input[type='number']::-webkit-inner-spin-button,
+  input[type='number']::-webkit-outer-spin-button,
+  input[type='search']::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+}
+
+/* dvh leaves room for the on-screen keyboard; vh is the fallback for older browsers */
+.sheet-height {
+  max-height: 92vh;
+  max-height: 92dvh;
+}
+
+.safe-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* English names in a Hebrew screen keep their own word order but line up with the text around them */
+html[dir='rtl'] span[dir='auto'],
+html[dir='rtl'] div[dir='auto'],
+html[dir='rtl'] h2[dir='auto'],
+html[dir='rtl'] h3[dir='auto'] {
+  text-align: right;
+}
