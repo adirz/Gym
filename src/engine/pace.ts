@@ -3,6 +3,7 @@ import type {
   GeneratedWorkoutPlan,
   Pace,
   PrescribedExercisePlan,
+  Side,
   TimeParts,
   WorkoutExercise,
   WorkoutSet,
@@ -12,6 +13,9 @@ import { clamp } from './math';
 
 /** Typical for a busy gym; replaced step by step by what the user's own workouts show. */
 export const DEFAULT_PACE: Pace = { setOverheadSec: 20, changeoverSec: 150, workouts: 0 };
+
+/** Turning around or changing hands between the left and the right side of a set. */
+export const SWITCH_SIDES_SEC = 15;
 
 /** Walking over and setting up a machine; no plates and no warm-up sets. */
 export const CARDIO_SETUP_SEC = 120;
@@ -28,10 +32,10 @@ type TimedExercise = Pick<Exercise, 'trackingMode' | 'isUnilateral' | 'loadMode'
 export const defaultSecPerRep = (ex: Pick<Exercise, 'movementPattern'>, repMax: number): number =>
   repMax >= 20 && isCoreExercise(ex) ? 1.5 : 3.2;
 
-/** Time under the weight for one set: every rep, on both sides where they are done one by one. */
-export function liftingSec(ex: TimedExercise, reps: number, secPerRep = defaultSecPerRep(ex, reps)): number {
+/** Time under the weight for one set: every rep, on both sides unless it is about one of them. */
+export function liftingSec(ex: TimedExercise, reps: number, secPerRep = defaultSecPerRep(ex, reps), side: Side | null = null): number {
   const oneSide = ex.trackingMode === 'seconds' ? reps : reps * secPerRep;
-  return Math.round(oneSide * (isPerSideExercise(ex) ? 2 : 1));
+  return Math.round(oneSide * (isPerSideExercise(ex) && !side ? 2 : 1));
 }
 
 type Timed = Pick<
@@ -52,7 +56,10 @@ export function exerciseTime(item: Timed, secondOfSuperset = false): TimeParts {
   const reps = Math.round((item.prescribedRepMin + item.prescribedRepMax) / 2);
   return {
     liftSec: sets * liftingSec(item.exercise, reps, item.secPerRep),
-    restSec: Math.max(0, sets - 1) * item.prescribedRestSec - (secondOfSuperset ? supersetSavingSec(item) : 0),
+    restSec:
+      Math.max(0, sets - 1) * item.prescribedRestSec -
+      (secondOfSuperset ? supersetSavingSec(item) : 0) +
+      (isPerSideExercise(item.exercise) ? sets * SWITCH_SIDES_SEC : 0),
     setupSec: sets * setOverheadSec + changeoverSec,
     cardioSec: 0,
   };
@@ -82,6 +89,13 @@ export function workoutTime(
     sum.cardioSec += finisher.durationMin * 60;
   }
   return sum;
+}
+
+/** The length the user counts on: the time they set. A cardio day has a length of its own. */
+export function plannedMinutes(plan: GeneratedWorkoutPlan): number | null {
+  if (plan.estimatedTotalMin <= 0) return null;
+  const lifting = plan.exercises.some((e) => e.exercise.category !== 'aerobic');
+  return lifting ? plan.readiness.availableMinutes : plan.estimatedTotalMin;
 }
 
 const median = (values: number[]): number => {
@@ -118,11 +132,17 @@ export function learnPace(workouts: PacedWorkout[], exById: Map<string, Exercise
       const ex = exById.get(we.exerciseId);
       // Supersets mix two rests, so they say nothing about either
       if (!ex || we.supersetGroup) continue;
+      const { side = null, setNumber } = done[i];
+      const sameExercise = done[i - 1].workoutExerciseId === we.id;
+      if (isPerSideExercise(ex)) {
+        // Without a side it is not known whether one or both were done; between two sides there is no rest
+        if (!side || (sameExercise && done[i - 1].setNumber === setNumber)) continue;
+      }
       const gap = (Date.parse(done[i].completedAt!) - Date.parse(done[i - 1].completedAt!)) / 1000;
-      const besidesLifting = gap - liftingSec(ex, done[i].actualReps);
+      const besidesLifting = gap - liftingSec(ex, done[i].actualReps, undefined, side);
       // Sets ticked off together afterwards, or a long break, are not a pace
       if (gap < 20 || gap > 900) continue;
-      if (done[i - 1].workoutExerciseId === we.id) {
+      if (sameExercise) {
         extraPerSet.push(clamp(besidesLifting - we.prescribedRestSec, -60, 180));
       } else {
         changes.push(clamp(besidesLifting - DEFAULT_PACE.setOverheadSec, 0, 480));

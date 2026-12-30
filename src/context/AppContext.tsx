@@ -1,11 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { GymDatabase } from '../db/database';
 import type {
   AppLanguage,
+  DayEdit,
   GeneratedWorkoutPlan,
   Gym,
   MuscleGroup,
-  PrescribedExercisePlan,
   UserProfile,
 } from '../types/domain';
 
@@ -24,8 +24,6 @@ export interface TodayChoices {
   focusOverride: string | null;
   /** Day of the plan picked by hand, null = the suggested one. */
   slotId: string | null;
-  /** The exercises after the user's changes, null = as suggested. */
-  exercises: PrescribedExercisePlan[] | null;
 }
 
 const freshChoices = (availableMinutes: number): TodayChoices => ({
@@ -37,7 +35,6 @@ const freshChoices = (availableMinutes: number): TodayChoices => ({
   availableMinutes,
   focusOverride: null,
   slotId: null,
-  exercises: null,
 });
 
 /** The time chosen last, also when no workout was started with it. */
@@ -69,6 +66,9 @@ interface AppContextValue {
   openSettings: () => void;
   today: TodayChoices;
   updateToday: (patch: Partial<TodayChoices>) => void;
+  /** The user's own changes to today and coming days, by day of the plan. They are stored. */
+  dayEdits: Map<string, DayEdit>;
+  saveDayEdit: (slotId: string, edit: DayEdit | null) => void;
   activePlan: GeneratedWorkoutPlan | null;
   /** New for every started workout, so that each one gets its own screen state. */
   workoutKey: number;
@@ -123,6 +123,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refresh = useCallback(() => {
     setVersion((v) => v + 1);
   }, []);
+
+  // Apart from `version`, so that every tap on plus or minus does not read the whole log again
+  const [editsVersion, setEditsVersion] = useState(0);
+  const dayEdits = useMemo(() => db?.getDayEdits() ?? new Map<string, DayEdit>(), [db, version, editsVersion]);
+  const saveDayEdit = useCallback(
+    (slotId: string, edit: DayEdit | null) => {
+      db?.saveDayEdit(slotId, edit);
+      setEditsVersion((v) => v + 1);
+    },
+    [db],
+  );
 
   const setLanguage = useCallback(
     (language: AppLanguage) => {
@@ -179,7 +190,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const markWorkoutSaved = useCallback(() => {
     setWorkoutSaved(true);
-    updateToday({ slotId: null, exercises: null, focusOverride: null });
+    updateToday({ slotId: null, focusOverride: null });
     refresh();
   }, [refresh, updateToday]);
 
@@ -264,6 +275,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         openSettings,
         today,
         updateToday,
+        dayEdits,
+        saveDayEdit,
         activePlan,
         workoutKey,
         workoutSaved,

@@ -1,7 +1,5 @@
 import { useState } from 'react';
 import {
-  Activity,
-  ArrowLeftRight,
   CalendarDays,
   CheckCircle2,
   Clock,
@@ -9,43 +7,19 @@ import {
   MapPin,
   Play,
   Plus,
-  RotateCcw,
   SlidersHorizontal,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { generateWorkoutPlan, prescribeExtraExercise } from '../engine/adaptive';
-import {
-  addExercise,
-  editExercise,
-  freeSlot,
-  moveExercise,
-  removeExercise,
-  swapExercise,
-  withExercises,
-} from '../engine/editPlan';
-import { convertRepRange, exactWeight, isPerSideExercise, stepLoad } from '../engine/load';
-import { displayToKg } from '../engine/math';
+import { generateWorkoutPlan } from '../engine/adaptive';
+import { freeSlot, withExercises } from '../engine/editPlan';
 import { getModalityLabel, t, tf } from '../i18n/translations';
-import {
-  getMuscleLabel,
-  type AlternativeCandidate,
-  type Exercise,
-  type MuscleGroup,
-  type PrescribedExercisePlan,
-  type SlotModality,
-} from '../types/domain';
-import { CardioFields, EffortHint } from './CardioFields';
-import { settingsText } from './cardioText';
+import { getMuscleLabel, type MuscleGroup, type SlotModality } from '../types/domain';
 import { dayName } from './ForecastSection';
-import { ExercisePicker } from './ExercisePicker';
-import { ExerciseRow, RowActions } from './ExerciseRow';
-import { MuscleBreakdownPills } from './ExerciseSchematic';
-import { LoadLine, useLoadSetup } from './LoadLine';
 import { ScoreCard } from './ScoreCard';
-import { SwapExerciseModal } from './SwapExerciseModal';
 import { TimeSplit } from './TimeSplit';
 import { useForecast, useTodayPlan } from './useTodayPlan';
-import { chip, mainButton, MoreButton, quietButton, Section, Stepper, StepperGrid } from './ui';
+import { chip, mainButton, quietButton, Section } from './ui';
+import { WorkoutEditor } from './WorkoutEditor';
 
 export const MODALITY_STYLES: Record<SlotModality, string> = {
   strength_heavy: 'text-amber-300',
@@ -61,30 +35,24 @@ const SORE_CHOICES: MuscleGroup[] = [
 ];
 
 const TIME_PRESETS = [30, 45, 60, 75, 90];
+/** Enough time for one more exercise. */
+const WORTH_FILLING_MIN = 10;
 
 export function TodayView() {
   const {
     db, lang, gyms, activeGymId, setActiveGymId, startWorkoutFromPlan, setActiveTab,
-    activePlan, workoutSaved, today, updateToday, refresh,
+    activePlan, workoutSaved, today, updateToday,
   } = useApp();
   const todayPlan = useTodayPlan();
-  const { planContext, readiness, rankedSlots, selected, plan, edited, recentWorkouts, doneToday } = todayPlan;
+  const { planContext, readiness, rankedSlots, selected, planned, plan, recentWorkouts, doneToday } = todayPlan;
   const days = useForecast(todayPlan);
   const { freshness, sleep, soreness, soreMuscles, availableMinutes, focusOverride } = today;
-  const [openIndex, setOpenIndex] = useState<number | null>(null);
-  const [swapIndex, setSwapIndex] = useState<number | null>(null);
-  const [adding, setAdding] = useState(false);
   const [showWhy, setShowWhy] = useState(false);
 
   const items = plan.exercises;
   const isRest = selected.slot.modality === 'rest' && items.length === 0;
 
-  /** The first change pins this day, so that the list cannot be replaced by another suggestion. */
-  const saveItems = (next: PrescribedExercisePlan[]) => updateToday({ slotId: selected.slot.id, exercises: next });
-  const chooseDay = (slotId: string | null) => {
-    setOpenIndex(null);
-    updateToday({ slotId, exercises: null });
-  };
+  const chooseDay = (slotId: string | null) => updateToday({ slotId });
 
   const start = (free: boolean) => {
     db.saveReadinessCheckin(readiness);
@@ -93,31 +61,9 @@ export function TodayView() {
     );
   };
 
-  const handleSwap = (cand: AlternativeCandidate, mode: 'today' | 'permanent', markMissing: boolean) => {
-    if (swapIndex === null) return;
-    const old = items[swapIndex];
-    const range = convertRepRange(old.exercise, cand.exercise, old.prescribedRepMin, old.prescribedRepMax);
-    const next = prescribeExtraExercise(cand.exercise, planContext(selected.slot, readiness), range);
-    if (cand.translatedWeightKg > 0) {
-      // The reps belonged to the other weight, so start at the bottom of the range
-      if (cand.translatedWeightKg !== next.prescribedWeightKg) next.goalReps = next.prescribedRepMin;
-      next.prescribedWeightKg = cand.translatedWeightKg;
-      next.suggested = { ...next.suggested, weightKg: cand.translatedWeightKg, goalReps: next.goalReps };
-    }
-    if (markMissing) db.setGymEquipmentAvailability(activeGymId, old.exercise.id, false);
-    if (mode === 'permanent') db.replaceSlotExercise(old.slotExerciseId, cand.exercise.id);
-    saveItems(swapExercise(items, swapIndex, next));
-    if (markMissing || mode === 'permanent') refresh();
-    setSwapIndex(null);
-  };
-
-  const handleAdd = (exercise: Exercise) => {
-    saveItems(addExercise(items, prescribeExtraExercise(exercise, planContext(selected.slot, readiness))));
-    setAdding(false);
-    setOpenIndex(items.length);
-  };
-
   const readinessPct = Math.round(readiness.computedMultiplier * 100);
+  const lifts = items.some((x) => x.exercise.category !== 'aerobic');
+  const freeMin = lifts ? availableMinutes - plan.estimatedTotalMin : 0;
   const inProgress = activePlan !== null && !workoutSaved;
   const nextDay = days.slice(1).find((d) => d.plan);
   // As the plan goes on from the suggested day, because a list of days is read as a calendar
@@ -184,6 +130,9 @@ export function TodayView() {
                 </p>
               )}
               {!isRest && items.length > 0 && <TimeSplit time={plan.time} workouts={items.find((x) => x.pace)?.pace?.workouts ?? 0} />}
+              {freeMin >= WORTH_FILLING_MIN && (
+                <p className="text-xs text-slate-300 mt-0.5">{tf(lang, 'timeLeftOver', { n: freeMin })}</p>
+              )}
               {plan.estimatedTotalMin > availableMinutes + 5 && (
                 <p className="text-xs text-amber-300 mt-0.5">{tf(lang, 'overBudget', { n: availableMinutes })}</p>
               )}
@@ -243,6 +192,21 @@ export function TodayView() {
               className="w-full accent-emerald-500"
             />
           </Section>
+
+          {/* The workout itself, editable in place */}
+          {!isRest && (
+            <section aria-label={t(lang, 'workoutList')} className="bg-surface-900 border border-slate-800 rounded-2xl px-2.5 py-3">
+              <WorkoutEditor
+                key={selected.slot.id}
+                slot={selected.slot}
+                plan={plan}
+                planned={planned}
+                hint={t(lang, 'editHint')}
+                // The first change pins this day, so that another suggestion cannot take its place
+                onChange={() => chooseDay(selected.slot.id)}
+              />
+            </section>
+          )}
 
           <Section id="today.feel" title={t(lang, 'howYouFeel')} summary={`${readinessPct}% ${t(lang, 'readiness')}`} icon={SlidersHorizontal}>
             <RatingRow label={t(lang, 'refreshed')} value={freshness} onChange={(v) => updateToday({ freshness: v })} low={t(lang, 'drained')} high={t(lang, 'charged')} />
@@ -329,61 +293,6 @@ export function TodayView() {
               })}
             </div>
           </Section>
-
-          {/* The workout itself, editable in place */}
-          {!isRest && (
-            <section className="bg-surface-900 border border-slate-800 rounded-2xl px-2.5 py-3 space-y-1">
-              <p className="px-1.5 pb-1 text-xs text-slate-400">{t(lang, 'editHint')}</p>
-              {items.map((item, i) => (
-                <ExerciseRow
-                  key={`${item.slotExerciseId}_${item.exercise.id}`}
-                  exercise={item.exercise}
-                  badge={item.supersetGroup}
-                  summary={<PrescriptionText item={item} />}
-                  open={openIndex === i}
-                  onToggle={() => setOpenIndex(openIndex === i ? null : i)}
-                >
-                  <ItemEditor
-                    item={item}
-                    onEdit={(edit) => saveItems(editExercise(items, i, edit))}
-                  />
-                  <RowActions
-                    isFirst={i === 0}
-                    isLast={i === items.length - 1}
-                    onSwap={() => setSwapIndex(i)}
-                    onMove={(by) => {
-                      saveItems(moveExercise(items, i, by));
-                      setOpenIndex(i + by);
-                    }}
-                    onRemove={() => {
-                      saveItems(removeExercise(items, i));
-                      setOpenIndex(null);
-                    }}
-                  />
-                </ExerciseRow>
-              ))}
-              {plan.aerobicFinisher && (
-                <div className="flex items-center gap-2.5 px-3 py-2.5 text-xs text-slate-400">
-                  <Activity className="w-5 h-5 text-emerald-400 shrink-0" />
-                  <span>
-                    <span className="block text-sm font-semibold text-slate-100">{t(lang, 'harmonizedFinisher')}</span>
-                    <bdi>{plan.aerobicFinisher.exercise.name}</bdi> · {tf(lang, 'nMin', { n: plan.aerobicFinisher.durationMin })}
-                    {settingsText(plan.aerobicFinisher.cardio, lang) && <> · <bdi>{settingsText(plan.aerobicFinisher.cardio, lang)}</bdi></>}
-                  </span>
-                </div>
-              )}
-              <div className="flex flex-wrap gap-2 px-1.5 pt-2">
-                <button type="button" onClick={() => setAdding(true)} className={`${quietButton} flex-1`}>
-                  <Plus className="w-4 h-4 text-emerald-400" /> {t(lang, 'addExercise')}
-                </button>
-                {edited && (
-                  <button type="button" onClick={() => chooseDay(today.slotId)} className={`${quietButton} flex-1`}>
-                    <RotateCcw className="w-4 h-4" /> {t(lang, 'undoEdits')}
-                  </button>
-                )}
-              </div>
-            </section>
-          )}
         </>
       )}
 
@@ -394,122 +303,7 @@ export function TodayView() {
           <Dumbbell className="w-4 h-4 text-emerald-400 shrink-0" /> {t(lang, 'firstWorkoutTip')}
         </p>
       )}
-
-      {swapIndex !== null && items[swapIndex] && (
-        <SwapExerciseModal
-          sourceExercise={items[swapIndex].exercise}
-          sourceWeightKg={items[swapIndex].prescribedWeightKg}
-          targetReps={items[swapIndex].prescribedRepMin}
-          canSaveToPlan={items[swapIndex].slotExerciseId !== 'extra'}
-          onSelect={handleSwap}
-          onClose={() => setSwapIndex(null)}
-        />
-      )}
-      {adding && (
-        <ExercisePicker
-          title={t(lang, 'addExercise')}
-          exclude={items.map((x) => x.exercise.id)}
-          recommendFor={{ slot: selected.slot, items: items.map((x) => ({ exercise: x.exercise, sets: x.prescribedSets })) }}
-          onPick={handleAdd}
-          onClose={() => setAdding(false)}
-        />
-      )}
     </div>
-  );
-}
-
-/** "4 × 6–8 · 80 kg" */
-function PrescriptionText({ item }: { item: PrescribedExercisePlan }) {
-  const { profile, lang } = useApp();
-  if (item.exercise.category === 'aerobic') {
-    const settings = item.cardio ? settingsText(item.cardio, lang) : '';
-    return (
-      <>
-        {tf(lang, 'nMin', { n: item.prescribedRepMin })}
-        {settings && <> · <bdi>{settings}</bdi></>}
-      </>
-    );
-  }
-  const seconds = item.exercise.trackingMode === 'seconds';
-  return (
-    <>
-      <bdi>
-        {item.prescribedSets} × {item.prescribedRepMin}–{item.prescribedRepMax}
-        {seconds && ` ${t(lang, 'secShort')}`}
-      </bdi>
-      {isPerSideExercise(item.exercise) && ` ${t(lang, 'eachSide')}`}
-      {item.prescribedWeightKg > 0 && (
-        <>
-          {' · '}
-          <bdi className="font-semibold text-emerald-300">
-            {exactWeight(item.prescribedWeightKg, profile.unitSystem)} {profile.unitSystem}
-          </bdi>
-        </>
-      )}
-      {item.wasSubstitutedFrom && <ArrowLeftRight className="inline w-3 h-3 ms-1.5 text-amber-300" />}
-    </>
-  );
-}
-
-function ItemEditor({ item, onEdit }: { item: PrescribedExercisePlan; onEdit: (edit: Parameters<typeof editExercise>[2]) => void }) {
-  const { profile, lang } = useApp();
-  const setup = useLoadSetup()(item.exercise);
-  const [more, setMore] = useState(false);
-  const unit = profile.unitSystem;
-  const { prescribedSets: sets, prescribedRepMin: min, prescribedRepMax: max, prescribedWeightKg: kg, prescribedRestSec: rest } = item;
-
-  if (item.exercise.category === 'aerobic') {
-    const setMinutes = (n: number) => onEdit({ prescribedRepMin: Math.max(5, n), prescribedRepMax: Math.max(5, n) });
-    const { cardio } = item;
-    return (
-      <>
-        {cardio && <EffortHint zone={cardio.zone} />}
-        <StepperGrid>
-          <Stepper label={t(lang, 'stepMinutes')} value={min} onStep={(d) => setMinutes(min + d * 5)} onType={(n) => n >= 1 && setMinutes(Math.round(n))} />
-          {cardio && <CardioFields exercise={item.exercise} value={cardio} onChange={(patch) => onEdit({ cardio: { ...cardio, ...patch } })} />}
-        </StepperGrid>
-        {item.adaptationReasons.map((r) => (
-          <p key={r} className="text-xs text-slate-400" dir="auto">{r}</p>
-        ))}
-      </>
-    );
-  }
-
-  const seconds = item.exercise.trackingMode === 'seconds';
-  const repStep = seconds ? 5 : 1;
-  const shiftReps = (d: 1 | -1) => {
-    if (min + d * repStep < 1) return;
-    onEdit({ prescribedRepMin: min + d * repStep, prescribedRepMax: max + d * repStep });
-  };
-  return (
-    <>
-      <StepperGrid>
-        <Stepper label={t(lang, 'stepSets')} value={sets} onStep={(d) => onEdit({ prescribedSets: Math.min(12, Math.max(1, sets + d)) })} />
-        <Stepper label={t(lang, seconds ? 'stepSeconds' : 'stepReps')} value={`${min}–${max}`} onStep={shiftReps} />
-        {setup.mode !== 'none' && setup.stepKg > 0 && (
-          <Stepper
-            label={t(lang, 'stepWeight')}
-            unit={unit}
-            value={exactWeight(kg, unit)}
-            onStep={(d) => onEdit({ prescribedWeightKg: Math.max(0, stepLoad(kg, setup, d)) })}
-            onType={(n) => onEdit({ prescribedWeightKg: displayToKg(n, unit) })}
-          />
-        )}
-        <Stepper label={t(lang, 'stepRest')} value={rest} onStep={(d) => onEdit({ prescribedRestSec: Math.min(600, Math.max(15, rest + d * 15)) })} />
-      </StepperGrid>
-      <LoadLine exercise={item.exercise} weightKg={kg} />
-      <MoreButton open={more} onClick={() => setMore((v) => !v)} />
-      {more && (
-        <div className="space-y-2 text-xs text-slate-300">
-          {item.wasSubstitutedFrom && <p>{tf(lang, 'swapFor', { ex: item.wasSubstitutedFrom.name })}</p>}
-          <MuscleBreakdownPills muscles={item.exercise.muscles} lang={lang} />
-          {item.adaptationReasons.map((r) => (
-            <p key={r} dir="auto">{r}</p>
-          ))}
-          {item.exercise.instructions && <p dir="auto">{item.exercise.instructions}</p>}
-        </div>
-      )}
-    </>
   );
 }
 

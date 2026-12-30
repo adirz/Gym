@@ -1,7 +1,8 @@
 import type { GymDatabase } from '../db/database';
-import type { AerobicLog, CycleSlot, GeneratedWorkoutPlan, ReadinessCheckin, Workout, WorkoutExercise, WorkoutSet } from '../types/domain';
+import type { AerobicLog, CycleSlot, DayEdit, GeneratedWorkoutPlan, ReadinessCheckin, Workout, WorkoutExercise, WorkoutSet } from '../types/domain';
 import { generateWorkoutPlan } from './adaptive';
 import { ZONE_RPE } from './cardio';
+import { applyDayEdit } from './dayEdits';
 import { calendarDaysBetween, finisherMinutes, getAerobicMinutesInWindow, nextPlanDay } from './harmonizer';
 import { EFFORT_AS_PLANNED, inferEffort, learnFromWorkout } from './learning';
 import { loadPlanKnowledge, type PlanKnowledge } from './planContext';
@@ -12,6 +13,10 @@ export interface ForecastDay {
   slot: CycleSlot | null;
   /** Null on rest days and once today is done. */
   plan: GeneratedWorkoutPlan | null;
+  /** The same day before the user's own changes; the same object as `plan` when there are none. */
+  planned: GeneratedWorkoutPlan | null;
+  /** Changes are for the next time a day of the plan comes up, not for the time after that. */
+  isNext: boolean;
   /** Workout finished on this day (only today). */
   done: Workout | null;
 }
@@ -55,11 +60,13 @@ export function forecast(params: {
   availableMinutes: number;
   aerobicTarget10d: number;
   /** What the Today screen shows, with the user's own choices. */
-  today?: { slot: CycleSlot; plan: GeneratedWorkoutPlan };
+  today?: { slot: CycleSlot; plan: GeneratedWorkoutPlan; planned?: GeneratedWorkoutPlan };
+  /** The user's own changes to coming days, by day of the plan. */
+  dayEdits?: Map<string, DayEdit>;
   nowIso?: string;
   days?: number;
 }): ForecastDay[] {
-  const { slots, knowledge, availableMinutes, aerobicTarget10d, today, days = FORECAST_DAYS } = params;
+  const { slots, knowledge, availableMinutes, aerobicTarget10d, today, dayEdits, days = FORECAST_DAYS } = params;
   const nowIso = params.nowIso ?? new Date().toISOString();
   const exById = new Map(knowledge.allExercises.map((e) => [e.id, e]));
   const bodyweightKg = knowledge.bodyweightKg ?? 78;
@@ -71,28 +78,29 @@ export function forecast(params: {
   const workouts = params.workouts.filter((w) => w.status === 'completed');
   const cardio = [...params.aerobicLogs];
   const result: ForecastDay[] = [];
+  const seen = new Set<string>();
 
   for (let d = 0; d < days; d++) {
     const dateIso = addDays(nowIso, d);
     if (d === 0) {
       const done = workouts.find((w) => calendarDaysBetween(w.startedAt, nowIso) === 0);
       if (done) {
-        result.push({ dateIso, slot: slots.find((s) => s.id === done.cycleSlotId) ?? null, plan: null, done });
+        result.push({ dateIso, slot: slots.find((s) => s.id === done.cycleSlotId) ?? null, plan: null, planned: null, isNext: false, done });
         continue;
       }
     }
     const chosen = d === 0 ? today : undefined;
     const slot = chosen?.slot ?? nextPlanDay(slots, workouts, dateIso);
     if (!slot || slot.modality === 'rest') {
-      result.push({ dateIso, slot, plan: null, done: null });
+      result.push({ dateIso, slot, plan: null, planned: null, isNext: false, done: null });
       continue;
     }
-    const plan =
+    const context = { ...state, slot, readiness: neutralReadiness(dateIso, availableMinutes) };
+    const planned =
+      chosen?.planned ??
       chosen?.plan ??
       generateWorkoutPlan({
-        ...state,
-        slot,
-        readiness: neutralReadiness(dateIso, availableMinutes),
+        ...context,
         recommendedAerobicFinisherMin: finisherMinutes(
           slot,
           getAerobicMinutesInWindow(cardio, 10, dateIso),
@@ -100,7 +108,11 @@ export function forecast(params: {
           availableMinutes,
         ),
       });
-    result.push({ dateIso, slot, plan, done: null });
+    const isNext = !seen.has(slot.id);
+    seen.add(slot.id);
+    const edit = isNext ? dayEdits?.get(slot.id) : undefined;
+    const plan = chosen?.plan ?? (edit ? applyDayEdit(planned, edit, context) : planned);
+    result.push({ dateIso, slot, plan, planned, isNext, done: null });
 
     // Carry on as if this day had gone to plan
     const workoutId = `forecast_${d}`;
@@ -190,6 +202,7 @@ export function forecastFromDb(
     nowIso?: string;
     knowledge?: PlanKnowledge;
     today?: Parameters<typeof forecast>[0]['today'];
+    dayEdits?: Map<string, DayEdit>;
     days?: number;
   } = {},
 ): ForecastDay[] {
@@ -203,6 +216,7 @@ export function forecastFromDb(
     availableMinutes: options.availableMinutes ?? db.getLatestReadinessCheckin()?.availableMinutes ?? 60,
     aerobicTarget10d: aerobicTarget10d(db.getUserProfile().aerobicWeeklyTargetMin),
     today: options.today,
+    dayEdits: options.dayEdits ?? db.getDayEdits(),
     nowIso,
     days: options.days,
   });

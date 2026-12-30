@@ -3,6 +3,7 @@ import type { AerobicLog, HeartRateLog } from '../types/domain';
 import type { generateWorkoutPlan } from './adaptive';
 import { estimateMaxHr, judgePulse } from './cardio';
 import { learnPace } from './pace';
+import { roomForSets } from './volumeTargets';
 
 export type PlanKnowledge = Omit<Parameters<typeof generateWorkoutPlan>[0], 'slot' | 'readiness' | 'recommendedAerobicFinisherMin'>;
 
@@ -24,6 +25,8 @@ export function loadPlanKnowledge(db: GymDatabase, gymId: string, nowIso = new D
   const profile = db.getUserProfile();
   const allExercises = db.listExercises();
   const maxHr = estimateMaxHr(profile.birthYear, nowIso);
+  const exById = new Map(allExercises.map((e) => [e.id, e]));
+  const { template, slots } = db.getActiveCycleTemplate();
   const lastCardio = new Map<string, AerobicLog>();
   for (const log of db.listRecentAerobicLogs('')) if (!lastCardio.has(log.exerciseId)) lastCardio.set(log.exerciseId, log);
   return {
@@ -35,10 +38,11 @@ export function loadPlanKnowledge(db: GymDatabase, gymId: string, nowIso = new D
     baselines: db.getStrengthBaselines(),
     bodyweightKg: profile.bodyweightKg,
     unitSystem: profile.unitSystem,
-    pace: learnPace(db.listPacedWorkouts(), new Map(allExercises.map((e) => [e.id, e]))),
+    pace: learnPace(db.listPacedWorkouts(), exById),
     predictionNotes: db.getPredictionNotes(nowIso),
     slowRecovery: slowRecoveryExercises(db.listHeartRateLogs(100), maxHr),
     lastCardio,
     maxHr,
+    roomForSets: roomForSets(slots, template.cycleLengthDays, exById),
   };
 }

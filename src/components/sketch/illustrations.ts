@@ -3,7 +3,8 @@ import type { EquipmentType, Exercise, MovementPattern } from '../../types/domai
 
 /** Which illustration belongs to an exercise. The drawings themselves come from Gym-illustration-maker. */
 
-export type Drawable = Pick<Exercise, 'id' | 'name' | 'movementPattern' | 'equipmentType' | 'muscles' | 'illustration'>;
+export type Drawable = Pick<Exercise, 'id' | 'name' | 'movementPattern' | 'equipmentType' | 'muscles' | 'illustration'> &
+  Partial<Pick<Exercise, 'photoPath'>>;
 
 /** Library illustration for exercises the user added: the movement first, then the equipment. */
 const FALLBACK: Record<MovementPattern, { any: string } & Partial<Record<EquipmentType, string>>> = {
@@ -60,7 +61,8 @@ export function libraryMatch(exercise: Omit<Drawable, 'illustration'>): { id: st
   const own = builtInId(exercise.id);
   if (own) return { id: own, same: true };
   const [byName] = closest(exercise.name, musclesOf(exercise), 1);
-  if (byName && byName.score >= 0.8) return { id: byName.id, same: byName.score >= 0.97 };
+  // The same name does not make it the same machine: one with its own photo needs its own drawing
+  if (byName && byName.score >= 0.8) return { id: byName.id, same: byName.score >= 0.97 && !exercise.photoPath };
   const options = FALLBACK[exercise.movementPattern] ?? FALLBACK.aerobic_low_impact;
   return { id: options[exercise.equipmentType] ?? options.any, same: false };
 }

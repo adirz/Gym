@@ -2,7 +2,7 @@ import type { GymDatabase } from '../db/database';
 import type { AerobicLog, CardioSettings, Exercise, HeartRateLog, PrescribedExercisePlan, Workout } from '../types/domain';
 import { actualZone, estimateMaxHr, judgePulse } from './cardio';
 import { forecastFromDb, type ForecastDay } from './forecast';
-import { isPerSideExercise, usesStrengthModel } from './load';
+import { bySet, isPerSideExercise, usesStrengthModel } from './load';
 
 /**
  * The training history as a short text that any AI (or a person) can read: what was planned, what
@@ -14,7 +14,7 @@ const DETAILED_WORKOUTS = 30;
 
 const num = (n: number) => String(Math.round(n * 100) / 100);
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
-const localDate = (iso: string) => {
+export const localDate = (iso: string) => {
   const d = new Date(iso);
   const two = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
@@ -111,13 +111,14 @@ function workoutText(db: GymDatabase, w: Workout, exById: Map<string, Exercise>,
       lines.push('  done: skipped');
       continue;
     }
-    // Sets in a row with the same weight share it: "85 kg x 4, 4, 4"
+    // Sets in a row with the same weight share it: "85 kg x 4, 4, 4", with sides "12/11, 12/10"
     const groups: { kg: number; reps: string[] }[] = [];
-    for (const s of done) {
-      const reps = `${s.actualReps}${s.formDegraded ? ' (form broke)' : ''}`;
+    for (const { kg, sets: same } of bySet(done)) {
+      const broke = same.some((s) => s.formDegraded) ? ' (form broke)' : '';
+      const reps = same.map((s) => (same.length === 1 && s.side ? `${s.actualReps} ${s.side} only` : s.actualReps)).join('/') + broke;
       const last = groups[groups.length - 1];
-      if (last && last.kg === s.actualWeightKg) last.reps.push(reps);
-      else groups.push({ kg: s.actualWeightKg, reps: [reps] });
+      if (last && last.kg === kg) last.reps.push(reps);
+      else groups.push({ kg, reps: [reps] });
     }
     const error = we.predictionError;
     const guess = error == null && ex !== undefined && usesStrengthModel(ex);
@@ -126,7 +127,7 @@ function workoutText(db: GymDatabase, w: Workout, exById: Map<string, Exercise>,
         `${error != null && Math.abs(error) >= 0.01 ? ` -> ${error > 0 ? '+' : ''}${Math.round(error * 100)}% against the plan` : ''}` +
         `${guess ? ' (the planned weight was only a first guess)' : ''}`,
     );
-    for (const s of done) if (s.notes) lines.push(`  set ${s.setNumber} note: ${oneLine(s.notes)}`);
+    for (const s of done) if (s.notes) lines.push(`  set ${s.setNumber}${s.side ? ` ${s.side}` : ''} note: ${oneLine(s.notes)}`);
     for (const p of pulses.filter((x) => x.exerciseId === we.exerciseId && x.context !== 'cardio')) {
       placed.add(p.id);
       lines.push(`  ${pulseText(p, maxHr)}`);
@@ -179,6 +180,7 @@ export function buildTrainingLog(
     '"plan" is what the app suggested before the workout, "done" is what was lifted. The plan is never changed by the result.',
     'Weights are in kg. Barbell and plate machine weights include the bar or empty machine; "2 x 20 kg" is two dumbbells of 20 kg.',
     '"expected" is the number of reps per set the app predicted. "against the plan" compares estimated strength: +5% means the plan was about 5% too light.',
+    'For exercises done one side at a time, a set is both sides: "12/11" is 12 reps on the left and 11 on the right.',
     'Workout effort: 5 = far too easy, 8 = as planned, 10 = all out.',
     `Bodyweight ${num(profile.bodyweightKg)} kg. Plan in use: ${db.getActiveCycleTemplate().template.name}. Weekly cardio goal: ${profile.aerobicWeeklyTargetMin} min.`,
     '',

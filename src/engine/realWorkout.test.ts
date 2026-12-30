@@ -8,7 +8,8 @@ import { FORECAST_DAYS, forecastFromDb } from './forecast';
 import { nextPlanDay } from './harmonizer';
 import { fitToTime, followResult, isSetDone, liveFromPlan, secondsLeft, type LiveExercise } from './liveWorkout';
 import { resolveLoadSetup } from './load';
-import { DEFAULT_PACE, learnPace, liftingSec } from './pace';
+import { DEFAULT_PACE, learnPace, liftingSec, plannedMinutes } from './pace';
+import { MUSCLE_SET_TARGETS_10D, sumMuscleSets } from './volumeTargets';
 import { loadPlanKnowledge } from './planContext';
 import { computeReadinessCheckin } from './readiness';
 import { buildTrainingLog } from './trainingLog';
@@ -22,14 +23,14 @@ beforeEach(async () => {
   db = await GymDatabase.createInMemory();
 });
 
-const planOf = (slotIndex = 0, minutes = 75): GeneratedWorkoutPlan =>
+const planOf = (slotIndex = 0, minutes = 75, cardioMin = 15): GeneratedWorkoutPlan =>
   generateWorkoutPlan({
     slot: db.getActiveCycleTemplate().slots[slotIndex],
     readiness: computeReadinessCheckin(
       { hourOfDay: 18, freshness: 3, sleep: 3, soreness: 3, hoursSinceLastWorkout: 48, availableMinutes: minutes },
       db.getReadinessWeights(),
     ),
-    recommendedAerobicFinisherMin: 15,
+    recommendedAerobicFinisherMin: cardioMin,
     ...loadPlanKnowledge(db, GYM, NOW),
   });
 
@@ -302,5 +303,58 @@ describe('text for an AI and backups', () => {
     expect(sets.every((s) => s.prescribedWeightKg === planned)).toBe(true);
     expect(sets.at(-1)!.actualWeightKg).toBe(planned + 10);
     expect(sets.every((s) => s.rir > 1)).toBe(true);
+  });
+});
+
+describe('the time the user sets', () => {
+  const setsOf = (p: GeneratedWorkoutPlan) => p.exercises.map((e) => e.prescribedSets);
+  const total = (p: GeneratedWorkoutPlan) => setsOf(p).reduce((a, b) => a + b, 0);
+
+  it('is what the workout is measured against at the end', () => {
+    expect(plannedMinutes(planOf(0, 75))).toBe(75);
+    const cardio = db.getActiveCycleTemplate().slots.findIndex((s) => s.modality === 'aerobic_z2');
+    const plan = planOf(cardio, 75);
+    expect(plannedMinutes(plan)).toBe(plan.estimatedTotalMin);
+  });
+
+  it('is used for more sets, but never overrun', () => {
+    const { slots } = db.getActiveCycleTemplate();
+    slots.forEach((slot, i) => {
+      if (slot.modality !== 'strength_heavy' && slot.modality !== 'hypertrophy_high_rep') return;
+      const long = planOf(i, 75, 0);
+      expect(total(long), slot.label).toBeGreaterThan(slot.exercises.reduce((n, e) => n + e.defaultSets, 0));
+      expect(long.estimatedTotalMin, slot.label).toBeLessThanOrEqual(75);
+      for (const e of long.exercises) {
+        expect(e.suggested.sets, e.exercise.name).toBe(e.prescribedSets);
+        const planned = slot.exercises.find((x) => x.id === e.slotExerciseId)!.defaultSets;
+        expect(e.prescribedSets - planned, e.exercise.name).toBeLessThanOrEqual(1);
+      }
+    });
+  });
+
+  it('never leads to too much for a muscle over 10 days', () => {
+    for (const { id } of PLANS) {
+      db.setActivePlan(id);
+      const { template, slots } = db.getActiveCycleTemplate();
+      const sums = sumMuscleSets(slots.flatMap((_, i) => planOf(i, 110, 0).exercises.map((e) => ({ muscles: e.exercise.muscles, sets: e.prescribedSets }))));
+      for (const [muscle, { effective }] of sums) {
+        expect((effective * 10) / template.cycleLengthDays, `${id}: ${muscle}`).toBeLessThanOrEqual(MUSCLE_SET_TARGETS_10D[muscle]!.max + 1e-9);
+      }
+    }
+  });
+
+  it('adds nothing on a bad day or to a sore muscle', () => {
+    const slot = db.getActiveCycleTemplate().slots[0];
+    const plan = (feel: { freshness: number; sleep: number; soreness: number; soreMuscles?: ['triceps'] }) =>
+      generateWorkoutPlan({
+        slot,
+        readiness: computeReadinessCheckin({ hourOfDay: 18, hoursSinceLastWorkout: 48, availableMinutes: 110, ...feel }, db.getReadinessWeights()),
+        ...loadPlanKnowledge(db, GYM, NOW),
+      });
+    const added = (p: GeneratedWorkoutPlan) => p.exercises.filter((e) => e.adaptationReasons.some((r) => r.startsWith('+1 set')));
+    expect(added(plan({ freshness: 1, sleep: 1, soreness: 5 }))).toEqual([]);
+    const sore = added(plan({ freshness: 4, sleep: 4, soreness: 3, soreMuscles: ['triceps'] }));
+    expect(sore.length).toBeGreaterThan(0);
+    expect(sore.some((e) => e.exercise.muscles.some((m) => m.role === 'primary' && m.muscleGroup === 'triceps'))).toBe(false);
   });
 });

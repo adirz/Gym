@@ -28,23 +28,40 @@ export function LoadSetupModal({ exercise, onClose }: { exercise: Exercise; onCl
   const hasBase = setup.mode === 'bar_plates' || setup.mode === 'stack';
   const isBar = exercise.equipmentType === 'barbell' || exercise.equipmentType === 'smith_machine';
 
-  const [base, setBase] = useState(setup.baseStatus === 'unset' ? '' : String(exactWeight(setup.baseKg, unit)));
+  const [shownBase] = useState(setup.baseStatus === 'unset' ? '' : String(exactWeight(setup.baseKg, unit)));
+  const [base, setBase] = useState(shownBase);
   const [step, setStep] = useState(String(exactWeight(setup.stepKg / platesPerStep, unit)));
+  const [correctSets, setCorrectSets] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-  const firstField = useRef<HTMLInputElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
 
+  // Once, when it opens. The page behind redraws every second during a workout, and that must not
+  // move the cursor out of the field someone is typing in.
   useEffect(() => {
-    firstField.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    dialog.current?.focus();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close.current();
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, []);
+
+  // An empty weight that was wrong is also in the sets logged with it. One that was not known yet
+  // is added to them anyway.
+  const baseChanged = base.trim() !== '' && Number(base) >= 0 && Number(base) !== Number(shownBase);
+  const wrongSets =
+    setup.mode === 'bar_plates' && setup.baseStatus !== 'unset' && baseChanged && !saved
+      ? db.setsLoggedWithBase(activeGymId, exercise.id, setup.baseKg).length
+      : 0;
 
   const save = () => {
     const baseValue = hasBase ? Number(base) : 0;
     const stepValue = Number(step);
-    if ((hasBase && base.trim() === '') || !(baseValue >= 0) || !(stepValue > 0)) {
+    const stepChanged = stepValue !== exactWeight(setup.stepKg / platesPerStep, unit);
+    // Someone who only sets the plates has not said anything about the empty weight
+    const keepBase = hasBase && base === shownBase && (stepChanged || base.trim() === '');
+    if ((hasBase && base.trim() === '' && !keepBase) || !(baseValue >= 0) || !(stepValue > 0)) {
       setMessage(t(lang, 'setupInvalid'));
       return;
     }
@@ -52,12 +69,13 @@ export function LoadSetupModal({ exercise, onClose }: { exercise: Exercise; onCl
     const toKg = (shown: number, currentKg: number) =>
       shown === exactWeight(currentKg, unit) ? currentKg : unit === 'lb' ? shown / 2.20462 : shown;
     const shifted = db.setEquipmentLoadSetup(activeGymId, exercise.id, {
-      baseWeightKg: toKg(baseValue, setup.baseKg),
+      baseWeightKg: keepBase ? null : toKg(baseValue, setup.baseKg),
       stepKg: toKg(stepValue, setup.stepKg / platesPerStep) * platesPerStep,
+      correctSets: correctSets && wrongSets > 0,
     });
     refresh();
     if (shifted > 0) {
-      setMessage(tf(lang, 'setupShifted', { n: shifted }));
+      setMessage(tf(lang, wrongSets > 0 ? 'setupCorrected' : 'setupShifted', { n: shifted }));
       setSaved(true);
     } else {
       onClose();
@@ -75,10 +93,12 @@ export function LoadSetupModal({ exercise, onClose }: { exercise: Exercise; onCl
       }}
     >
       <div
+        ref={dialog}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={t(lang, 'setupTitle')}
-        className="w-full max-w-md bg-surface-900 border border-slate-700 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 safe-bottom text-xs text-slate-300"
+        className="outline-none w-full max-w-md bg-surface-900 border border-slate-700 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 safe-bottom text-xs text-slate-300"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
@@ -96,7 +116,6 @@ export function LoadSetupModal({ exercise, onClose }: { exercise: Exercise; onCl
               {t(lang, setup.mode === 'stack' ? 'setupStackBase' : isBar ? 'setupBar' : 'setupMachine')} ({unit})
             </span>
             <input
-              ref={firstField}
               type="number"
               inputMode="decimal"
               min={0}
@@ -110,13 +129,21 @@ export function LoadSetupModal({ exercise, onClose }: { exercise: Exercise; onCl
             )}
           </label>
         )}
+        {wrongSets > 0 && (
+          <label className="flex items-start gap-2.5 rounded-xl bg-amber-500/10 border border-amber-500/40 px-3 py-2.5">
+            <input type="checkbox" checked={correctSets} onChange={(e) => setCorrectSets(e.target.checked)} className="w-5 h-5 shrink-0 accent-emerald-500" />
+            <span className="space-y-0.5">
+              <span className="block font-semibold text-slate-100">{tf(lang, 'setupCorrect', { n: wrongSets, w: `${shownBase} ${unit}` })}</span>
+              <span className="block text-2xs text-slate-300">{t(lang, 'setupCorrectHint')}</span>
+            </span>
+          </label>
+        )}
 
         <label className="block space-y-1.5">
           <span className="font-semibold text-slate-200">
             {t(lang, STEP_LABEL[setup.mode])} ({unit})
           </span>
           <input
-            ref={hasBase ? undefined : firstField}
             type="number"
             inputMode="decimal"
             min={0}

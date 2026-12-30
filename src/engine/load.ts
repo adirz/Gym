@@ -5,6 +5,7 @@ import type {
   ExerciseCategory,
   GymEquipment,
   LoadMode,
+  Side,
   UnitSystem,
 } from '../types/domain';
 import { computeSetE1rm, kgToDisplay, sessionE1rmFromSets } from './math';
@@ -200,9 +201,23 @@ export function usesStrengthModel(ex: LoadedExercise): boolean {
   return true;
 }
 
-/** Single-arm and single-leg work done one side after the other: a set takes twice as long. */
+/** Single-arm and single-leg work done one side after the other: every set is done once per side. */
 export function isPerSideExercise(ex: Pick<Exercise, 'isUnilateral' | 'loadMode'>): boolean {
   return ex.isUnilateral && ex.loadMode !== 'dumbbell_pair';
+}
+
+/** Left and right are logged one by one and make up one set together. */
+export const setShare = (s: { side?: Side | null }): number => (s.side ? 0.5 : 1);
+
+/** Puts left and right of the same set next to each other, unless their weights differ. */
+export function bySet<T extends { setNumber: number; side?: Side | null; actualWeightKg: number }>(sets: T[]): { kg: number; sets: T[] }[] {
+  const groups: { kg: number; sets: T[] }[] = [];
+  for (const s of sets) {
+    const last = groups[groups.length - 1];
+    if (s.side && last?.kg === s.actualWeightKg && last.sets[0].side && last.sets[0].setNumber === s.setNumber) last.sets.push(s);
+    else groups.push({ kg: s.actualWeightKg, sets: [s] });
+  }
+  return groups;
 }
 
 export function isCoreExercise(ex: Pick<Exercise, 'movementPattern'>): boolean {

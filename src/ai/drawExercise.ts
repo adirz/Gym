@@ -41,6 +41,7 @@ export function drawingRequest(exercise: Exercise, note = '', photo?: Picture): 
       exercise.aliases.length > 0 && `Also called: ${exercise.aliases.join(', ')}.`,
       `Equipment: ${equipmentLabel(exercise.equipmentType, 'en')}.`,
       `Movement: ${exercise.movementPattern.replace(/_/g, ' ')}${exercise.isUnilateral ? ', one side at a time' : ''}.`,
+      photo && 'The photo shows the machine to draw. Library drawings of the same exercise may show another make: follow the photo wherever they differ.',
       exercise.instructions,
     ].filter(Boolean).join(' ').slice(0, 2000),
     ...(muscles.primary.length ? { muscles } : {}),

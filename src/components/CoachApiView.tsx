@@ -21,11 +21,14 @@ import { AI_PROVIDERS, isAiProvider, pickModel, type AiProvider } from '../ai/pr
 import { useApp } from '../context/AppContext';
 import { useDrawings } from '../context/DrawingContext';
 import { isAndroidApp } from '../native';
-import { loadMediaObjectUrl, saveMediaBlob } from '../db/storage';
+import { saveMediaBlob } from '../db/storage';
 import { displayToKg, kgToDisplay } from '../engine/math';
+import { findExisting, freeName, nameTaken } from '../engine/sameExercise';
 import { equipmentLabel } from '../engine/searchExercises';
 import { t, tf } from '../i18n/translations';
 import { getMuscleLabel } from '../types/domain';
+import { AlreadyHave, type SameOrNot } from './AlreadyHave';
+import { StoredPhoto } from './PhotoJobs';
 import { chip, field, mainButton, MoreButton, quietButton, Section } from './ui';
 
 const INTENTS = [
@@ -464,25 +467,34 @@ function PendingProposalCard({
   onApprove: (editedPayload?: CoachProposal['payload']) => void;
   onReject: () => void;
 }) {
-  const { lang } = useApp();
-  const [imgUrl, setImgUrl] = useState<string | null>(null);
+  const { db, version, lang } = useApp();
   // A new exercise can be corrected before it is accepted
   const [draft, setDraft] = useState<CreateTrainingSetProposalPayload | null>(
     proposal.payload.kind === 'create_training_set' ? proposal.payload : null,
   );
 
-  useEffect(() => {
-    const path = proposal.mediaPath;
-    if (!path) return;
-    let activeUrl: string | null = null;
-    loadMediaObjectUrl(path).then((u) => {
-      activeUrl = u;
-      setImgUrl(u);
-    });
-    return () => {
-      if (activeUrl) URL.revokeObjectURL(activeUrl);
-    };
-  }, [proposal.mediaPath]);
+  const [choice, setChoice] = useState<SameOrNot | null>(null);
+  /** Stays the same exercise when the name is changed after the choice. */
+  const [comparedId, setComparedId] = useState<string>();
+  const exercises = useMemo(() => db.listExercises(), [db, version]);
+  const existing = draft && findExisting(draft.name, exercises, comparedId ?? draft.matchedExerciseId);
+  const isSame = existing !== null && choice === 'same';
+  const sameName = draft !== null && !isSame && nameTaken(draft.name, exercises);
+  const choose = (next: SameOrNot) => {
+    if (!draft || !existing || proposal.payload.kind !== 'create_training_set') return;
+    setChoice(next);
+    setComparedId(existing.id);
+    // The day was picked for a new exercise. One the user already has may well be in the plan.
+    const targetSlotId = next === 'same' && proposal.source === 'photo_vision' ? null : proposal.payload.targetSlotId;
+    const name = next === 'different' && nameTaken(draft.name, exercises) ? freeName([draft.distinctName, draft.name], exercises) : draft.name;
+    setDraft({ ...draft, name, targetSlotId });
+  };
+  const days = isSame
+    ? db.getActiveCycleTemplate().slots.filter((s) => !s.exercises.some((e) => e.exerciseId === existing.id))
+    : slots;
+  /** How often and how heavy only matters for something that is new or put on a day. */
+  const asksForSets = !isSame || Boolean(draft?.targetSlotId);
+  const approve = () => onApprove(draft ? { ...draft, existingExerciseId: isSame ? existing.id : undefined } : undefined);
 
   const numberField = (label: string, value: number, onNumber: (n: number) => void) => (
     <label className="block space-y-1">
@@ -525,31 +537,41 @@ function PendingProposalCard({
 
       {draft && (
         <div className="space-y-3">
-          {imgUrl && <img src={imgUrl} alt="" className="w-full h-36 object-cover rounded-xl" />}
-          <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} aria-label={t(lang, 'machineName')} className={`${field} font-semibold`} />
+          {existing ? (
+            <AlreadyHave existing={existing} photoPath={proposal.mediaPath} difference={draft.difference} choice={choice} onChoose={choose} />
+          ) : (
+            proposal.mediaPath && <StoredPhoto path={proposal.mediaPath} className="w-full h-36 object-cover rounded-xl" />
+          )}
+          {!isSame && (
+            <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} aria-label={t(lang, 'machineName')} className={`${field} font-semibold`} />
+          )}
+          {sameName && choice === 'different' && <p role="alert" className="text-xs text-amber-300">{t(lang, 'nameTaken')}</p>}
           <p className="text-xs text-slate-400">
             {[...draft.primaryMuscles.map((m) => getMuscleLabel(m, lang)), equipmentLabel(draft.equipmentType, lang)].join(' · ')}
           </p>
-          <div className="grid grid-cols-2 gap-2">
-            {numberField(t(lang, 'stepSets'), draft.initialSets, (n) => setDraft({ ...draft, initialSets: Math.max(1, n || 3) }))}
-            {numberField(t(lang, 'stepReps'), draft.initialReps, (n) => setDraft({ ...draft, initialReps: Math.max(1, n || 8) }))}
-            {numberField(`${t(lang, 'stepWeight')} (${unitSystem})`, kgToDisplay(draft.initialWeightKg, unitSystem), (n) =>
-              setDraft({ ...draft, initialWeightKg: displayToKg(n || 0, unitSystem) }),
-            )}
-            {numberField(t(lang, 'stepRest'), draft.initialRestSec, (n) => setDraft({ ...draft, initialRestSec: Math.max(0, n || 90) }))}
-          </div>
+          {asksForSets && (
+            <div className="grid grid-cols-2 gap-2">
+              {numberField(t(lang, 'stepSets'), draft.initialSets, (n) => setDraft({ ...draft, initialSets: Math.max(1, n || 3) }))}
+              {numberField(t(lang, 'stepReps'), draft.initialReps, (n) => setDraft({ ...draft, initialReps: Math.max(1, n || 8) }))}
+              {/* For an exercise the user has, the weight follows from what they lifted */}
+              {!isSame && numberField(`${t(lang, 'stepWeight')} (${unitSystem})`, kgToDisplay(draft.initialWeightKg, unitSystem), (n) =>
+                setDraft({ ...draft, initialWeightKg: displayToKg(n || 0, unitSystem) }),
+              )}
+              {!isSame && numberField(t(lang, 'stepRest'), draft.initialRestSec, (n) => setDraft({ ...draft, initialRestSec: Math.max(0, n || 90) }))}
+            </div>
+          )}
           <label className="block space-y-1">
             <span className="text-2xs text-slate-400">{t(lang, 'coachDay')}</span>
             <select value={draft.targetSlotId ?? ''} onChange={(e) => setDraft({ ...draft, targetSlotId: e.target.value || null })} className={field}>
               <option value="">{t(lang, 'coachNoDay')}</option>
-              {slots.map((s) => (
+              {days.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.label}
                 </option>
               ))}
             </select>
           </label>
-          <p className="text-xs text-slate-300" dir="auto">{draft.rationale}</p>
+          {!isSame && <p className="text-xs text-slate-300" dir="auto">{draft.rationale}</p>}
         </div>
       )}
 
@@ -557,7 +579,7 @@ function PendingProposalCard({
         <button type="button" onClick={onReject} className={`${quietButton} flex-1`}>
           <X className="w-4 h-4 text-rose-400" /> {t(lang, 'coachDecline')}
         </button>
-        <button type="button" onClick={() => onApprove(draft ?? undefined)} className={`${quietButton} flex-1 !bg-emerald-500 !text-slate-950 !border-emerald-500`}>
+        <button type="button" disabled={(existing !== null && choice === null) || sameName || draft?.name.trim() === ''} onClick={approve} className={`${quietButton} flex-1 !bg-emerald-500 !text-slate-950 !border-emerald-500`}>
           <Check className="w-4 h-4" /> {t(lang, proposal.kind === 'insight' ? 'coachKeep' : 'coachAccept')}
         </button>
       </div>

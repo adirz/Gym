@@ -10,6 +10,7 @@ import { DrawingControls } from './DrawingControls';
 import { MuscleBreakdownPills } from './ExerciseSchematic';
 import { isMachine } from './LoadLine';
 import { LoadSetupModal } from './LoadSetupModal';
+import { useStoredPhoto } from './PhotoJobs';
 import { AnimatedSketch } from './sketch/ExerciseSketch';
 import { useBackButton } from './backButton';
 
@@ -19,6 +20,7 @@ export function ExerciseDemoModal({ exercise, onClose }: { exercise: Exercise; o
   const { db, profile, activeGymId, lang } = useApp();
   const [editingLoad, setEditingLoad] = useState(false);
   const [playing, setPlaying] = useState(true);
+  const photoUrl = useStoredPhoto(exercise.photoPath);
   const closeButton = useRef<HTMLButtonElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
@@ -99,6 +101,13 @@ export function ExerciseDemoModal({ exercise, onClose }: { exercise: Exercise; o
           </div>
 
           <DrawingControls exercise={exercise} />
+
+          {photoUrl && (
+            <figure className="space-y-1">
+              <img src={photoUrl} alt="" className="w-full max-h-72 rounded-2xl object-contain bg-surface-950" />
+              <figcaption className="text-center text-2xs text-slate-400">{t(lang, 'yourPhoto')}</figcaption>
+            </figure>
+          )}
 
           {exercise.instructions && (
             <p className="text-sm text-slate-200 leading-relaxed" dir="auto">

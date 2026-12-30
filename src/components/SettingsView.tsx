@@ -46,8 +46,8 @@ export function SettingsView() {
     try {
       if (file.name.endsWith('.json')) db.importJsonBackup(await file.text());
       else await db.importSqliteBytes(new Uint8Array(await file.arrayBuffer()));
-      // Today's edits point at the plan that was just replaced
-      updateToday({ slotId: null, exercises: null });
+      // The day picked for today belongs to the plan that was just replaced
+      updateToday({ slotId: null });
       refresh();
       setMessage({ ok: true, text: t(lang, 'backupRestored') });
     } catch (err) {

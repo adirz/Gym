@@ -110,7 +110,7 @@ export const PLANS: PlanDef[] = [
     rest(),
   ]),
 
-  plan('upperlower4', 'Upper / Lower, 4 Days', 70, [
+  plan('upperlower4', 'Upper / Lower, 4 Days', 75, [
     heavy('Upper Body, Heavy', 2,
       ['ex_bb_bench', 4, 4, 6], ['ex_bb_row', 4, 6, 8], ['ex_db_incline_press', 3, 6, 8], ['ex_pullup', 3, 5, 8],
       ['ex_db_ohp', 3, 6, 8], ['ex_bb_curl', 2, 6, 8], ['ex_cable_crunch', 3, 10, 12]),

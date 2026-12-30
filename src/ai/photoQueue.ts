@@ -2,7 +2,8 @@ import { ingestCoachResponse } from '../api/coachGateway';
 import { COACH_API_VERSION } from '../api/protocol';
 import type { GymDatabase } from '../db/database';
 import { cleanMuscleNames, mainMuscleFor } from '../engine/muscleNames';
-import type { AiQueueItem } from '../types/domain';
+import { findExisting } from '../engine/sameExercise';
+import type { AiQueueItem, Exercise } from '../types/domain';
 import { PassingError, type Patience } from './askAi';
 import type { AiConnection } from './providers';
 import type { IdentifiedMachineResult } from './vision';
@@ -33,6 +34,8 @@ export interface PhotoJob {
   error: string | null;
   /** What the AI recognized. */
   name: string | null;
+  /** Name of the exercise the user already has for this machine. */
+  existing: string | null;
 }
 
 export class PhotoQueue {
@@ -59,6 +62,7 @@ export class PhotoQueue {
         attempt: this.attempts.get(q.id) ?? 1,
         error: q.errorMessage,
         name: q.result ? String(q.result.name) : null,
+        existing: typeof q.result?.existing === 'string' ? q.result.existing : null,
       }));
   }
 
@@ -117,7 +121,9 @@ export class PhotoQueue {
       });
       // Deleted by the user in the meantime
       if (!this.items().some((q) => q.id === id)) return true;
-      set('done', { name: machine.name, proposalId: stageMachine(db, machine, mediaPath!) }, null);
+      const existing = findExisting(machine.name, db.listExercises(), machine.matchedExistingExerciseId);
+      const proposalId = stageMachine(db, machine, mediaPath!, existing);
+      set('done', { name: machine.name, proposalId, existing: existing?.name ?? null }, null);
       return true;
     } catch (err) {
       const offline = err instanceof PassingError && err.reason === 'offline';
@@ -128,7 +134,7 @@ export class PhotoQueue {
 }
 
 /** The AI never writes to the database itself: the user checks the machine and approves it. Returns the proposal. */
-function stageMachine(db: GymDatabase, machine: IdentifiedMachineResult, photoPath: string): string {
+function stageMachine(db: GymDatabase, machine: IdentifiedMachineResult, photoPath: string, existing: Exercise | null): string {
   const primary = cleanMuscleNames(machine.primaryMuscles);
   const secondary = cleanMuscleNames(machine.secondaryMuscles).filter((m) => !primary.includes(m));
   const slot = db.getActiveCycleTemplate().slots.find((s) => s.targetMuscles.some((m) => primary.includes(m)));
@@ -141,7 +147,7 @@ function stageMachine(db: GymDatabase, machine: IdentifiedMachineResult, photoPa
       coachMessage: `Identified ${machine.name} (${sure}% confidence).`,
       proposals: [
         {
-          title: `New Machine: ${machine.name}`,
+          title: existing ? machine.name : `New Machine: ${machine.name}`,
           summary: `Proposes adding ${machine.name} with starter set & attaching to ${slot?.label ?? 'Library'}.`,
           payload: {
             kind: 'create_training_set',
@@ -165,7 +171,10 @@ function stageMachine(db: GymDatabase, machine: IdentifiedMachineResult, photoPa
             targetSlotId: slot?.id ?? null,
             imagePath: photoPath,
             confidence: machine.confidence,
-            rationale: `Detected via photo vision (${sure}% confidence). Edit weight/reps/slot and click Approve to create.`,
+            matchedExerciseId: existing?.id,
+            distinctName: machine.nameIfDifferent,
+            difference: machine.difference,
+            rationale: `Recognized from your photo (${sure}% sure). Everything here can be changed before you accept.`,
           },
         },
       ],

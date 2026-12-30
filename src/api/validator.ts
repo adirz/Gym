@@ -270,6 +270,10 @@ export function validateCoachApiResponse(
         imagePath: typeof p.imagePath === 'string' ? p.imagePath : null,
         confidence: p.confidence !== undefined ? Number(clampNum(p.confidence, 0, 1, 0.85).toFixed(2)) : undefined,
         illustration: usableIllustration(p.illustration),
+        // `existingExerciseId` is left out on purpose: that decision belongs to the user
+        matchedExerciseId: knownExerciseIds.has(String(p.matchedExerciseId)) ? String(p.matchedExerciseId) : undefined,
+        distinctName: safeStr(p.distinctName, 100) || undefined,
+        difference: safeStr(p.difference, 300) || undefined,
         rationale: safeStr(p.rationale, 500, summary),
       };
       accepted.push({ title: title || `New: ${name}`, summary: summary || payload.rationale, payload });

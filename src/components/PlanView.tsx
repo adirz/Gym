@@ -48,7 +48,7 @@ export function PlanView() {
   const usePlan = (next: Plan) => {
     const minutes = planDefOf(next.template.id)?.minutes;
     db.setActivePlan(next.template.id);
-    updateToday({ slotId: null, exercises: null, focusOverride: null, ...(minutes ? { availableMinutes: minutes } : {}) });
+    updateToday({ slotId: null, focusOverride: null, ...(minutes ? { availableMinutes: minutes } : {}) });
     refresh();
     setChoosing(false);
     setMessage(tf(lang, 'planChanged', { name: planText(next, lang).name }));

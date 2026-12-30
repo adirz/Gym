@@ -1,16 +1,8 @@
-import type { CycleSlot, GeneratedWorkoutPlan, PrescribedExercisePlan } from '../types/domain';
+import type { CycleSlot, ExerciseEdit, GeneratedWorkoutPlan, PrescribedExercisePlan } from '../types/domain';
 import { estimateExerciseSec, totalSec, workoutTime } from './pace';
 
-/** What the user can change about one exercise before starting. */
-export type ExerciseEdit = Partial<
-  Pick<
-    PrescribedExercisePlan,
-    'prescribedSets' | 'prescribedRepMin' | 'prescribedRepMax' | 'prescribedWeightKg' | 'prescribedRestSec' | 'cardio'
-  >
->;
-
 /** Works out times again and drops a superset label whose partner is gone or no longer next to it. */
-function settle(items: PrescribedExercisePlan[]): PrescribedExercisePlan[] {
+export function settle(items: PrescribedExercisePlan[]): PrescribedExercisePlan[] {
   return items.map((item, i) => {
     const group = item.supersetGroup;
     const second = group !== null && items[i - 1]?.supersetGroup === group;
@@ -24,19 +16,19 @@ function settle(items: PrescribedExercisePlan[]): PrescribedExercisePlan[] {
 }
 
 /** Changes what will be done. `suggested` keeps what the app proposed. */
+export function changeItem(item: PrescribedExercisePlan, edit: ExerciseEdit): PrescribedExercisePlan {
+  const next = { ...item, ...edit };
+  const shift = next.prescribedRepMin - item.prescribedRepMin;
+  return {
+    ...next,
+    goalReps: Math.min(next.prescribedRepMax, Math.max(next.prescribedRepMin, item.goalReps + shift)),
+    cardio: next.cardio && { ...next.cardio, durationMin: next.prescribedRepMin },
+    changes: { ...item.changes, ...edit },
+  };
+}
+
 export const editExercise = (items: PrescribedExercisePlan[], index: number, edit: ExerciseEdit) =>
-  settle(
-    items.map((item, i) => {
-      if (i !== index) return item;
-      const next = { ...item, ...edit };
-      const shift = next.prescribedRepMin - item.prescribedRepMin;
-      return {
-        ...next,
-        goalReps: Math.min(next.prescribedRepMax, Math.max(next.prescribedRepMin, item.goalReps + shift)),
-        cardio: next.cardio && { ...next.cardio, durationMin: next.prescribedRepMin },
-      };
-    }),
-  );
+  settle(items.map((item, i) => (i === index ? changeItem(item, edit) : item)));
 
 export const removeExercise = (items: PrescribedExercisePlan[], index: number) =>
   settle(items.filter((_, i) => i !== index));
@@ -65,6 +57,7 @@ export function swapExercise(
             slotExerciseId: item.slotExerciseId,
             isPrimaryLift: item.isPrimaryLift,
             prescribedSets: replacement.exercise.category === 'aerobic' ? 1 : item.prescribedSets,
+            changes: item.changes?.prescribedSets === undefined ? undefined : { prescribedSets: item.changes.prescribedSets },
             supersetGroup: item.supersetGroup,
             wasSubstitutedFrom: item.wasSubstitutedFrom ?? item.exercise,
           }

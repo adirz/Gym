@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { generateWorkoutPlan } from '../engine/adaptive';
-import { withExercises } from '../engine/editPlan';
+import { applyDayEdit } from '../engine/dayEdits';
 import { aerobicTarget10d, forecastFromDb, type ForecastDay } from '../engine/forecast';
 import { calendarDaysBetween, rankCycleSlotsForToday } from '../engine/harmonizer';
 import { computeReadinessCheckin } from '../engine/readiness';
@@ -9,7 +9,7 @@ import { usePlanContext, usePlanKnowledge } from './usePlanContext';
 
 /** The workout the app suggests for today, with the user's own changes. */
 export function useTodayPlan() {
-  const { db, version, profile, today } = useApp();
+  const { db, version, profile, today, dayEdits } = useApp();
   const planContext = usePlanContext();
 
   const nowHour = new Date().getHours();
@@ -48,7 +48,7 @@ export function useTodayPlan() {
   }, [db, version, recentWorkouts, readiness, profile.aerobicWeeklyTargetMin]);
 
   const selected = rankedSlots.find((r) => r.slot.id === today.slotId) ?? rankedSlots[0];
-  const suggestedPlan = useMemo(
+  const planned = useMemo(
     () =>
       generateWorkoutPlan({
         ...planContext(selected.slot, readiness),
@@ -56,25 +56,26 @@ export function useTodayPlan() {
       }),
     [planContext, selected, readiness],
   );
-  const edited = today.exercises !== null && today.slotId === selected.slot.id;
+  const edit = dayEdits.get(selected.slot.id);
   const plan = useMemo(
-    () => (edited ? withExercises(suggestedPlan, today.exercises!) : suggestedPlan),
-    [edited, suggestedPlan, today.exercises],
+    () => (edit ? applyDayEdit(planned, edit, planContext(selected.slot, readiness)) : planned),
+    [edit, planned, planContext, selected, readiness],
   );
-  return { planContext, readiness, rankedSlots, selected, plan, edited, recentWorkouts, doneToday };
+  return { planContext, readiness, rankedSlots, selected, planned, plan, recentWorkouts, doneToday };
 }
 
 /** Today and the days after it, as they stand with everything known now. */
-export function useForecast({ selected, plan }: Pick<ReturnType<typeof useTodayPlan>, 'selected' | 'plan'>): ForecastDay[] {
-  const { db, version, profile, activeGymId, today } = useApp();
+export function useForecast({ selected, planned, plan }: Pick<ReturnType<typeof useTodayPlan>, 'selected' | 'planned' | 'plan'>): ForecastDay[] {
+  const { db, version, profile, activeGymId, today, dayEdits } = useApp();
   const knowledge = usePlanKnowledge();
   return useMemo(
     () =>
       forecastFromDb(db, activeGymId, {
         knowledge,
         availableMinutes: today.availableMinutes,
-        today: { slot: selected.slot, plan },
+        today: { slot: selected.slot, planned, plan },
+        dayEdits,
       }),
-    [db, version, profile.aerobicWeeklyTargetMin, activeGymId, knowledge, today.day, today.availableMinutes, selected, plan],
+    [db, version, profile.aerobicWeeklyTargetMin, activeGymId, knowledge, today.day, today.availableMinutes, dayEdits, selected, planned, plan],
   );
 }

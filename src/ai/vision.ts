@@ -31,7 +31,11 @@ export interface IdentifiedMachineResult {
   primaryMuscles: MuscleGroup[];
   secondaryMuscles: MuscleGroup[];
   instructions: string;
+  /** The exercise in the catalog that is done on this machine. */
   matchedExistingExerciseId?: string;
+  /** With a match: a name for this machine in case it is not the one the user has. */
+  nameIfDifferent?: string;
+  difference?: string;
   confidence: number;
 }
 
@@ -73,9 +77,11 @@ const MACHINE_SCHEMA = object(
     secondaryMuscles: muscles,
     instructions: text,
     matchedExistingExerciseId: { type: 'string', description: 'ID from the catalog; leave out when nothing there matches' },
+    nameIfDifferent: { type: 'string', description: 'Only with a match: a name that tells this machine apart from the matched one' },
+    difference: { type: 'string', description: 'Only with a match: one short sentence on what this machine has or does differently' },
     confidence: { type: 'number', description: '0 to 1' },
   },
-  ['matchedExistingExerciseId'],
+  ['matchedExistingExerciseId', 'nameIfDifferent', 'difference'],
 );
 
 const REVIEW_SCHEMA = object({
@@ -100,7 +106,11 @@ export async function identifyMachineFromPhoto(
   const question: AiQuestion = {
     system: 'You are a strength and conditioning equipment expert who describes gym equipment for a workout tracker.',
     text: `Identify the gym machine or exercise equipment in this photo and describe how to log it.
-If it clearly matches an exercise in the catalog below, give that ID as matchedExistingExerciseId.
+If the exercise done on it is already in the catalog below, give that ID as matchedExistingExerciseId, also when this
+machine is another make or model. The user then decides whether it is the machine they have or a different one. For that, give:
+- nameIfDifferent: a short name that sets this machine apart by what the photo shows, such as the maker, the direction of
+  the movement, the seat or how the weight is loaded. Never the name of an exercise in the catalog.
+- difference: what is different about this machine compared with the usual one for that exercise. Leave it out if nothing is.
 Muscle names may only be: ${ALL_MUSCLE_GROUPS.join(', ')} (cardio machines: cardio_system).
 
 Catalog:

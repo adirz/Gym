@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { approveAndApplyProposal, revertApprovedProposal } from '../api/coachGateway';
+import type { CreateTrainingSetProposalPayload } from '../api/protocol';
+import { libraryMatch } from '../components/sketch/illustrations';
 import { GymDatabase } from '../db/database';
 import { PassingError } from './askAi';
+import { drawingRequest } from './drawExercise';
 import { PhotoQueue } from './photoQueue';
 import type { AiConnection } from './providers';
 import type { IdentifiedMachineResult } from './vision';
@@ -116,5 +120,66 @@ describe('photos of machines', () => {
     expect(jobs.every((j) => j.error)).toBe(true);
     jobs.forEach((j) => queue.remove(j.id));
     expect(queue.jobs()).toEqual([]);
+  });
+});
+
+describe('a photo of a machine that is already there', () => {
+  const NAME = '45-Degree Plate-Loaded Leg Press';
+  const LEG_PRESS: IdentifiedMachineResult = {
+    ...MACHINE, name: NAME, movementPattern: 'knee_dominant', equipmentType: 'plate_loaded_machine', primaryMuscles: ['quads'], secondaryMuscles: ['glutes'],
+  };
+  async function recognized(answer: IdentifiedMachineResult) {
+    answers = [answer];
+    const queue = open();
+    queue.add('new.jpg', 'gym_main');
+    await settle();
+    const [proposal] = db.listCoachProposals('pending');
+    return { job: queue.jobs()[0], proposal, payload: proposal.payload as CreateTrainingSetProposalPayload };
+  }
+
+  it('says so, by the name or by what the AI recognized', async () => {
+    expect((await recognized(MACHINE)).job.existing).toBeNull();
+    db = await GymDatabase.createInMemory();
+    const byName = await recognized(LEG_PRESS);
+    expect(byName.job).toMatchObject({ state: 'found', existing: NAME });
+    expect(byName.payload.matchedExerciseId).toBe('ex_leg_press');
+    db = await GymDatabase.createInMemory();
+    const byAi = await recognized({
+      ...LEG_PRESS, name: 'Sled', matchedExistingExerciseId: 'ex_leg_press', nameIfDifferent: 'Hammer Strength Leg Press', difference: 'The seat moves.',
+    });
+    expect(byAi.job.existing).toBe(NAME);
+    expect(byAi.payload).toMatchObject({ matchedExerciseId: 'ex_leg_press', distinctName: 'Hammer Strength Leg Press', difference: 'The seat moves.' });
+  });
+
+  it('puts the photo on the one that is there when it is the same machine, and can be undone', async () => {
+    const { proposal, payload } = await recognized(LEG_PRESS);
+    db.setGymEquipmentAvailability('gym_main', 'ex_leg_press', false);
+    const count = db.listExercises().length;
+    const slot = db.getActiveCycleTemplate().slots[0];
+    const result = approveAndApplyProposal(db, proposal.id, 'gym_main', { ...payload, existingExerciseId: 'ex_leg_press', targetSlotId: slot.id });
+    expect(result).not.toHaveProperty('createdExerciseId');
+    expect(db.listExercises()).toHaveLength(count);
+    expect(db.getExerciseById('ex_leg_press')!.photoPath).toBe('new.jpg');
+    expect(db.getGymEquipmentMap('gym_main').get('ex_leg_press')!.isAvailable).toBe(true);
+    expect(db.getActiveCycleTemplate().slots[0].exercises.at(-1)!.exerciseId).toBe('ex_leg_press');
+    expect(revertApprovedProposal(db, proposal.id).ok).toBe(true);
+    expect(db.getExerciseById('ex_leg_press')!.photoPath).toBeNull();
+    expect(db.getGymEquipmentMap('gym_main').get('ex_leg_press')!.isAvailable).toBe(false);
+    expect(db.getActiveCycleTemplate().slots[0].exercises).toEqual(slot.exercises);
+  });
+
+  it('adds a different machine with a drawing of its own, even under the same name', async () => {
+    const { proposal, payload } = await recognized(LEG_PRESS);
+    const { createdExerciseId } = approveAndApplyProposal(db, proposal.id, 'gym_main', payload);
+    const added = db.getExerciseById(createdExerciseId!)!;
+    // Shown until the AI has drawn it, and named as only similar
+    expect(libraryMatch(added)).toEqual({ id: 'leg_press', same: false });
+    expect(drawingRequest(added, '', { mediaType: 'image/jpeg', base64: 'AAAA' }).details).toMatch(/follow the photo/);
+    expect(db.getExerciseById('ex_leg_press')!.photoPath).toBeNull();
+  });
+
+  it('never lets the AI decide that it is the same machine', async () => {
+    const { payload } = await recognized({ ...LEG_PRESS, existingExerciseId: 'ex_leg_press' } as IdentifiedMachineResult);
+    expect(payload.existingExerciseId).toBeUndefined();
   });
 });

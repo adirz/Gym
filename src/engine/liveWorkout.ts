@@ -7,12 +7,13 @@ import type {
   GeneratedWorkoutPlan,
   Pace,
   PrescribedExercisePlan,
+  Side,
   SuggestedWork,
 } from '../types/domain';
-import { recalibrateNextSetLive, type LiveRecalibrationResult } from './adaptive';
+import { EXTRA_EXERCISE, recalibrateNextSetLive, type LiveRecalibrationResult } from './adaptive';
 import { NO_SETTINGS } from './cardio';
-import { isCoreExercise, type LoadSetup } from './load';
-import { CARDIO_SETUP_SEC, DEFAULT_PACE, liftingSec } from './pace';
+import { isCoreExercise, isPerSideExercise, setShare, type LoadSetup } from './load';
+import { CARDIO_SETUP_SEC, DEFAULT_PACE, liftingSec, SWITCH_SIDES_SEC } from './pace';
 
 /**
  * The workout while it is being done. Two things are kept apart: `suggested` is what the app
@@ -21,7 +22,10 @@ import { CARDIO_SETUP_SEC, DEFAULT_PACE, liftingSec } from './pace';
 
 export interface LiveSet {
   id: string;
+  /** Left and right of the same set share their number. */
   setNumber: number;
+  /** Null for exercises that train both sides at once. */
+  side: Side | null;
   actualWeightKg: number;
   actualReps: number;
   /** Changed by hand before it was done, so that it does not follow the sets before it. */
@@ -71,25 +75,51 @@ export interface LiveCardio {
 }
 
 export const isSetDone = (s: LiveSet): boolean => s.completedAt !== null;
-export const doneSets = (b: LiveExercise): number => b.sets.filter(isSetDone).length;
 export const isExerciseDone = (b: LiveExercise): boolean => b.sets.every(isSetDone);
+export const isExerciseStarted = (b: LiveExercise): boolean => b.sets.some(isSetDone);
 
-const newSet = (setNumber: number, weightKg: number, reps: number): LiveSet => ({
-  id: uid('set'),
-  setNumber,
-  actualWeightKg: weightKg,
-  actualReps: reps,
-  touched: false,
-  formDegraded: false,
-  notes: '',
-  actualRestSec: 0,
-  completedAt: null,
-});
+const numbersOf = (sets: LiveSet[]): number[] => [...new Set(sets.map((s) => s.setNumber))];
+/** Left and right together are one set. */
+export const setCount = (b: LiveExercise): number => numbersOf(b.sets).length;
+/** Sets that are done on both sides. */
+export const doneSets = (b: LiveExercise): number =>
+  setCount(b) - new Set(b.sets.filter((s) => !isSetDone(s)).map((s) => s.setNumber)).size;
+
+/** Sets of which at least one side is done. */
+export const loggedSets = (b: LiveExercise): number => numbersOf(b.sets.filter(isSetDone)).length;
+
+const sameSet = (b: LiveExercise, setNumber: number) => b.sets.filter((s) => s.setNumber === setNumber);
+/** Numbers of the sets of which nothing is done yet. */
+const untouchedNumbers = (b: LiveExercise): number[] =>
+  numbersOf(b.sets).filter((n) => !sameSet(b, n).some(isSetDone));
+
+/** One row to tick off, or one for each side. */
+function newSet(exercise: Exercise, setNumber: number, weightKg: number, reps: number): LiveSet[] {
+  const sides: (Side | null)[] = isPerSideExercise(exercise) ? ['left', 'right'] : [null];
+  return sides.map((side) => ({
+    id: uid('set'),
+    setNumber,
+    side,
+    actualWeightKg: weightKg,
+    actualReps: reps,
+    touched: false,
+    formDegraded: false,
+    notes: '',
+    actualRestSec: 0,
+    completedAt: null,
+  }));
+}
+
+/** Numbers the sets again after one was taken out. */
+function renumber(sets: LiveSet[]): LiveSet[] {
+  const numbers = numbersOf(sets);
+  return sets.map((s) => ({ ...s, setNumber: numbers.indexOf(s.setNumber) + 1 }));
+}
 
 export function liveExercise(item: PrescribedExercisePlan): LiveExercise {
   return {
     weId: uid('we'),
-    slotExerciseId: item.slotExerciseId === 'extra' ? null : item.slotExerciseId,
+    slotExerciseId: item.slotExerciseId === EXTRA_EXERCISE ? null : item.slotExerciseId,
     exercise: item.exercise,
     substitutedFromId: item.wasSubstitutedFrom?.id ?? null,
     isPrimaryLift: item.isPrimaryLift,
@@ -99,7 +129,9 @@ export function liveExercise(item: PrescribedExercisePlan): LiveExercise {
     suggested: item.suggested,
     adaptationReasons: item.adaptationReasons,
     supersetGroup: item.supersetGroup,
-    sets: Array.from({ length: item.prescribedSets }, (_, i) => newSet(i + 1, item.prescribedWeightKg, item.goalReps)),
+    sets: Array.from({ length: item.prescribedSets }, (_, i) =>
+      newSet(item.exercise, i + 1, item.prescribedWeightKg, item.goalReps),
+    ).flat(),
     toast: null,
     secPerRep: item.secPerRep,
     pace: item.pace,
@@ -154,7 +186,11 @@ export function lastFinishedSet(exercises: LiveExercise[]): { exercise: LiveExer
   return last;
 }
 
-/** Works out what comes after a finished set and lets the sets that are still open follow it. */
+/**
+ * Works out what comes after a finished set and lets the sets that are still open follow it. After
+ * the first side only the other side comes next, with the same weight and reps. What the set says
+ * about the next ones is worked out when both sides are done, from the weaker one.
+ */
 export function followResult(
   block: LiveExercise,
   setIndex: number,
@@ -162,8 +198,28 @@ export function followResult(
   bodyweightKg: number,
 ): { block: LiveExercise; next: LiveRecalibrationResult } {
   const done = block.sets[setIndex];
+  const both = sameSet(block, done.setNumber);
+  const switchSides = both.some((s) => !isSetDone(s));
+  const weaker = both.reduce((a, b) => (b.actualReps < a.actualReps ? b : a), done);
+  if (switchSides) {
+    return {
+      next: { nextWeightKg: done.actualWeightKg, nextReps: done.actualReps, recommendedRestSec: SWITCH_SIDES_SEC, message: null },
+      block: {
+        ...block,
+        sets: block.sets.map((s) =>
+          s.setNumber === done.setNumber && !isSetDone(s) && !s.touched
+            ? { ...s, actualWeightKg: done.actualWeightKg, actualReps: done.actualReps }
+            : s,
+        ),
+      },
+    };
+  }
   const next = recalibrateNextSetLive({
-    completedSet: { ...done, prescribedWeightKg: block.suggested.weightKg },
+    completedSet: {
+      ...weaker,
+      formDegraded: both.some((s) => s.formDegraded),
+      prescribedWeightKg: block.suggested.weightKg,
+    },
     targetRepMin: block.repMin,
     targetRepMax: block.repMax,
     baseRestSec: block.restSec,
@@ -173,14 +229,14 @@ export function followResult(
     bodyweightKg,
   });
   // An earlier set that is corrected later on says nothing new about the sets to come
-  if (block.sets.some((s, i) => i > setIndex && isSetDone(s))) return { block, next };
+  if (block.sets.some((s) => s.setNumber > done.setNumber && isSetDone(s))) return { block, next };
   return {
     next,
     block: {
       ...block,
       toast: next.message,
-      sets: block.sets.map((s, i) =>
-        i > setIndex && !isSetDone(s) && !s.touched
+      sets: block.sets.map((s) =>
+        s.setNumber > done.setNumber && !isSetDone(s) && !s.touched
           ? { ...s, actualWeightKg: next.nextWeightKg, actualReps: next.nextReps }
           : s,
       ),
@@ -194,20 +250,28 @@ export function addSet(block: LiveExercise): LiveExercise {
     ...block,
     sets: [
       ...block.sets,
-      newSet(block.sets.length + 1, last?.actualWeightKg ?? block.suggested.weightKg, last?.actualReps ?? block.suggested.goalReps),
+      ...newSet(
+        block.exercise,
+        setCount(block) + 1,
+        last?.actualWeightKg ?? block.suggested.weightKg,
+        last?.actualReps ?? block.suggested.goalReps,
+      ),
     ],
   };
 }
 
-export const removeSet = (block: LiveExercise, setIndex: number): LiveExercise =>
-  block.sets.length <= 1
-    ? block
-    : { ...block, sets: block.sets.filter((_, i) => i !== setIndex).map((s, i) => ({ ...s, setNumber: i + 1 })) };
+/** Takes out a set with both of its sides, or only this side when the other one is done. */
+export function removeSet(block: LiveExercise, setIndex: number): LiveExercise {
+  const target = block.sets[setIndex];
+  const otherDone = block.sets.some((s) => s !== target && s.setNumber === target.setNumber && isSetDone(s));
+  const sets = block.sets.filter((s) => (otherDone ? s !== target : s.setNumber !== target.setNumber));
+  return sets.length === 0 ? block : { ...block, sets: renumber(sets) };
+}
 
 /** Replaces the open part of an exercise. Sets that are done stay with the exercise they were done on. */
 export function swapLive(block: LiveExercise, item: PrescribedExercisePlan): LiveExercise[] {
   const done = block.sets.filter(isSetDone);
-  const open = Math.max(1, block.sets.length - done.length);
+  const open = Math.max(1, untouchedNumbers(block).length);
   const fresh: LiveExercise = {
     ...liveExercise({ ...item, prescribedSets: open, supersetGroup: block.supersetGroup }),
     slotExerciseId: block.slotExerciseId,
@@ -216,23 +280,25 @@ export function swapLive(block: LiveExercise, item: PrescribedExercisePlan): Liv
     suggested: { ...item.suggested, sets: open },
   };
   if (done.length === 0) return [fresh];
-  return [{ ...block, sets: done, suggested: { ...block.suggested, sets: done.length } }, fresh];
+  return [{ ...block, sets: done, suggested: { ...block.suggested, sets: numbersOf(done).length } }, fresh];
 }
 
 /** Seconds until the end, worked out the same way as the length on the Today screen. */
 export function secondsLeft(exercises: LiveExercise[], cardio: LiveCardio[]): number {
   let sec = 0;
   exercises.forEach((b, i) => {
-    const open = b.sets.length - doneSets(b);
-    if (open === 0) return;
-    const started = open < b.sets.length;
+    const open = b.sets.filter((s) => !isSetDone(s));
+    if (open.length === 0) return;
+    const started = open.length < b.sets.length;
     const pace = b.pace ?? DEFAULT_PACE;
     const reps = Math.round((b.repMin + b.repMax) / 2);
-    const rests = started ? open : open - 1;
+    const rests = untouchedNumbers(b).length - (started ? 0 : 1);
+    const switches = new Set(open.filter((s) => s.side).map((s) => s.setNumber)).size;
     const second = b.supersetGroup !== null && exercises[i - 1]?.supersetGroup === b.supersetGroup;
     sec +=
-      open * (liftingSec(b.exercise, reps, b.secPerRep) + pace.setOverheadSec) +
+      open.reduce((sum, s) => sum + liftingSec(b.exercise, reps, b.secPerRep, s.side) + pace.setOverheadSec * setShare(s), 0) +
       rests * b.restSec * (second ? 0.35 : 1) +
+      switches * SWITCH_SIDES_SEC +
       (started ? 0 : pace.changeoverSec);
   });
   for (const c of cardio) {
@@ -277,10 +343,9 @@ export function fitToTime(
     ...fromTheEnd.filter((x) => isCoreExercise(x.exercise)),
   ]) {
     while (!b.isPrimaryLift && over() > 0) {
-      const lastOpen = b.sets.map(isSetDone).lastIndexOf(false);
-      if (lastOpen <= 1) break;
-      b.sets.splice(lastOpen, 1);
-      b.sets = b.sets.map((s, i) => ({ ...s, setNumber: i + 1 }));
+      const last = untouchedNumbers(b).at(-1) ?? 0;
+      if (last <= 2) break;
+      b.sets = renumber(b.sets.filter((s) => s.setNumber !== last));
       b.toast = note;
     }
   }

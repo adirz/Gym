@@ -5,6 +5,7 @@ import type { GymDatabase } from '../db/database';
 import { toSystemLoad, usesStrengthModel } from '../engine/load';
 import { computeSetE1rm } from '../engine/math';
 import { MUSCLE_SET_TARGETS_10D } from '../engine/volumeTargets';
+import type { Exercise } from '../types/domain';
 import { describeLearnedInsights } from '../engine/readiness';
 import { buildTrainingLog } from '../engine/trainingLog';
 import {
@@ -433,6 +434,10 @@ export function revertApprovedProposal(db: GymDatabase, proposalId: string): { o
     });
   } else if (snap.revertType === 'create_training_set' && typeof snap.createdExerciseId === 'string') {
     db.deleteExerciseById(snap.createdExerciseId);
+  } else if (snap.revertType === 'use_existing_exercise' && typeof snap.exerciseId === 'string') {
+    db.setExercisePhoto(snap.exerciseId, typeof snap.previousPhotoPath === 'string' ? snap.previousPhotoPath : null);
+    db.setGymEquipmentAvailability(String(snap.gymId), snap.exerciseId, Boolean(snap.wasAvailable));
+    if (typeof snap.addedSlotExerciseId === 'string') db.removeExerciseFromSlot(snap.addedSlotExerciseId);
   } else if (snap.revertType === 'adjust_e1rm' && typeof snap.exerciseId === 'string') {
     const prevState = db.getExerciseModelStates().get(snap.exerciseId);
     if (prevState) {
@@ -573,11 +578,39 @@ function applyChangeTrainingPayload(
   throw new Error('Could not locate matching slot exercise to update.');
 }
 
+/** The machine in the proposal is one the user already has: it gets the photo, and nothing new is created. */
+function applyToExistingExercise(
+  db: GymDatabase,
+  p: CreateTrainingSetProposalPayload,
+  existing: Exercise,
+  activeGymId: string,
+): { beforeSnapshot: Record<string, unknown>; message: string } {
+  const beforeSnapshot = {
+    revertType: 'use_existing_exercise',
+    exerciseId: existing.id,
+    gymId: activeGymId,
+    previousPhotoPath: existing.photoPath,
+    wasAvailable: db.getGymEquipmentMap(activeGymId).get(existing.id)?.isAvailable ?? true,
+  };
+  if (p.imagePath) db.setExercisePhoto(existing.id, p.imagePath);
+  db.setGymEquipmentAvailability(activeGymId, existing.id, true);
+  const slot = db.getActiveCycleTemplate().slots.find((s) => s.id === p.targetSlotId);
+  const addedSlotExerciseId = slot
+    ? db.addExerciseToSlot(slot.id, existing.id, p.initialSets, Math.max(1, p.initialReps - 1), p.initialReps + 2, false)
+    : null;
+  return {
+    beforeSnapshot: { ...beforeSnapshot, addedSlotExerciseId },
+    message: `${p.imagePath ? `Your photo is now on "${existing.name}"` : `"${existing.name}" is ready to use`}${slot ? ` and it was added to ${slot.label}` : ''}.`,
+  };
+}
+
 function applyCreateTrainingSetPayload(
   db: GymDatabase,
   p: CreateTrainingSetProposalPayload,
   activeGymId: string,
 ): { beforeSnapshot: Record<string, unknown>; message: string } {
+  const existing = p.existingExerciseId ? db.getExerciseById(p.existingExerciseId) : null;
+  if (existing) return applyToExistingExercise(db, p, existing, activeGymId);
   const muscles = [
     ...p.primaryMuscles.map((mg) => ({
       muscleGroup: mg,

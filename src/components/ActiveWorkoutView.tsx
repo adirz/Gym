@@ -6,6 +6,7 @@ import {
   Clock,
   Dumbbell,
   HeartPulse,
+  History,
   Plus,
   SkipForward,
   Sparkles,
@@ -28,6 +29,7 @@ import { useApp } from '../context/AppContext';
 import { uid } from '../db/database';
 import { finalizeAndLearnFromWorkout, prescribeExtraExercise } from '../engine/adaptive';
 import { estimateMaxHr, judgePulse, ZONE_RPE, zoneOfPulse, ZONES } from '../engine/cardio';
+import { prescribePicked } from '../engine/dayEdits';
 import { forecastFromDb } from '../engine/forecast';
 import {
   addSet,
@@ -37,21 +39,24 @@ import {
   fitToTime,
   followResult,
   isExerciseDone,
+  isExerciseStarted,
   isSetDone,
   lastFinishedSet,
   liveCardioFromItem,
   liveExercise,
   liveFromPlan,
+  loggedSets,
   removeSet,
   secondsLeft,
+  setCount,
   swapLive,
   type LiveCardio,
   type LiveExercise,
   type LiveSet,
 } from '../engine/liveWorkout';
-import { convertRepRange, exactWeight, isPerSideExercise, stepLoad } from '../engine/load';
+import { exactWeight, isPerSideExercise, stepLoad } from '../engine/load';
 import { displayToKg, formatDurationClock } from '../engine/math';
-import { liftingSec } from '../engine/pace';
+import { liftingSec, plannedMinutes } from '../engine/pace';
 import { computeProgressFromDb, type AchievementId, type PersonalRecord, type RankId, type WorkoutXp } from '../engine/progress';
 import { t, tf } from '../i18n/translations';
 import type {
@@ -95,6 +100,9 @@ interface Lesson {
   next: string | null;
 }
 
+/** Someone who has done nothing this long after the start was probably held up. */
+const LATE_START_SEC = 120;
+
 /** Pulse checks later than this after a set say nothing about the recovery from it. */
 const PULSE_BELONGS_TO_SET_SEC = 300;
 
@@ -116,6 +124,71 @@ function buildSetMusclesSnapshot(ex: Exercise): SetMuscleWork[] {
   }));
 }
 
+const DAY_MS = 24 * 3600 * 1000;
+const clockText = (ms: number): string => {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
+
+/** The last time the clock showed `text` ("18:05"), as seen from now. */
+function lastTimeAt(text: string, nowMs: number): number | null {
+  const [h, m] = text.split(':').map(Number);
+  if (!Number.isInteger(h) || !Number.isInteger(m)) return null;
+  const at = new Date(nowMs).setHours(h, m, 0, 0);
+  // Just after midnight 23:50 was yesterday
+  return at > nowMs ? at - DAY_MS : at;
+}
+
+/** Moves the start of the running workout: to now, or to a time the user picks. */
+function StartTimeSheet({
+  startedMs,
+  firstDoneMs,
+  onNow,
+  onSave,
+  onClose,
+}: {
+  startedMs: number;
+  /** When the first set was finished, Infinity before that. */
+  firstDoneMs: number;
+  onNow: () => void;
+  onSave: (ms: number) => void;
+  onClose: () => void;
+}) {
+  const { lang } = useApp();
+  const [text, setText] = useState(clockText(startedMs));
+  const picked = text === clockText(startedMs) ? startedMs : lastTimeAt(text, Date.now());
+  const tooLate = picked !== null && picked > firstDoneMs;
+  // A time later than now is read as yesterday's, which is no workout any more
+  const tooEarly = picked !== null && Date.now() - picked > DAY_MS / 2;
+  const nothingDone = firstDoneMs === Infinity;
+  return (
+    <Sheet title={t(lang, 'startTime')} sub={t(lang, 'startTimeHint')} onClose={onClose}>
+      {nothingDone && (
+        <button type="button" onClick={onNow} className={mainButton}>
+          <History className="w-5 h-5" /> {t(lang, 'startFromNow')}
+        </button>
+      )}
+      <label className="block text-sm text-slate-200 space-y-1.5">
+        <span>{t(lang, nothingDone ? 'startTimeOther' : 'startTimeAt')}</span>
+        <input type="time" value={text} onChange={(e) => setText(e.target.value)} className={`${field} [color-scheme:dark]`} />
+      </label>
+      {(tooLate || tooEarly) && (
+        <p role="alert" className="text-xs text-amber-300">
+          {tooLate ? tf(lang, 'startTooLate', { t: clockText(firstDoneMs) }) : t(lang, 'startInFuture')}
+        </p>
+      )}
+      <button
+        type="button"
+        disabled={picked === null || tooLate || tooEarly}
+        onClick={() => picked !== null && onSave(picked)}
+        className={nothingDone ? `${quietButton} w-full` : mainButton}
+      >
+        <Check className="w-5 h-5" /> {t(lang, 'startTimeSave')}
+      </button>
+    </Sheet>
+  );
+}
+
 export function ActiveWorkoutView() {
   const {
     db,
@@ -133,8 +206,11 @@ export function ActiveWorkoutView() {
   } = useApp();
 
   const [workoutId] = useState(() => uid('w'));
-  const [startedAt] = useState(() => new Date().toISOString());
-  const [elapsedSec, setElapsedSec] = useState(0);
+  /** Can be moved by the user, who may have pressed start long before the first set. */
+  const [startedMs, setStartedMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const elapsedSec = Math.max(0, Math.round((nowMs - startedMs) / 1000));
+  const [showStartTime, setShowStartTime] = useState(false);
   const [blocks, setBlocks] = useState<LiveExercise[]>([]);
   const [aerobicBlocks, setAerobicBlocks] = useState<LiveCardio[]>([]);
   /** Planned exercises that were taken out. They are saved as skipped. */
@@ -165,8 +241,8 @@ export function ActiveWorkoutView() {
   const [pulseFor, setPulseFor] = useState<string | null>(null);
   const [pulseNote, setPulseNote] = useState<string | null>(null);
   const [lastHrBpm, setLastHrBpm] = useState<number | null>(null);
-  const [lastHrCheckedSec, setLastHrCheckedSec] = useState<number>(0);
-  const [hrReminderDismissedAt, setHrReminderDismissedAt] = useState<number>(0);
+  const [lastHrMs, setLastHrMs] = useState(0);
+  const [hrDismissedMs, setHrDismissedMs] = useState(0);
 
   const [completionSummary, setCompletionSummary] = useState<{
     residualPct: number | null;
@@ -225,7 +301,7 @@ export function ActiveWorkoutView() {
       const passed = Math.round((Date.now() - lastTick) / 1000);
       if (passed < 1) return;
       lastTick += passed * 1000;
-      setElapsedSec((s) => s + passed);
+      setNowMs(Date.now());
       setRestRemainingSec((r) => {
         const left = Math.max(0, r - passed);
         if (r > 10 && left <= 10 && left > 0) announceRestMilestone(lang, audioCoachEnabled, 10);
@@ -242,7 +318,8 @@ export function ActiveWorkoutView() {
   const estimatedRemainingMin = useMemo(() => Math.round(secondsLeft(blocks, aerobicBlocks) / 60), [blocks, aerobicBlocks]);
 
   const totalCompletedSets = blocks.reduce((sum, b) => sum + doneSets(b), 0);
-  const totalPlannedSets = blocks.reduce((sum, b) => sum + b.sets.length, 0);
+  const totalPlannedSets = blocks.reduce((sum, b) => sum + setCount(b), 0);
+  const anySetDone = blocks.some(isExerciseStarted);
 
   // What to do now: the first unfinished exercise, or its superset partner when that one is behind
   const firstOpen = blocks.find((b) => !isExerciseDone(b));
@@ -265,11 +342,12 @@ export function ActiveWorkoutView() {
   }, [nextId, pickedId]);
 
   // Periodic heart-rate check prompt: every ~12 min (720s) OR after 6+ sets without a recent HR check
+  const secSince = (ms: number) => (nowMs - Math.max(ms, startedMs)) / 1000;
   const hrCheckDue =
     Boolean(activePlan) &&
     pulseFor === null &&
-    ((elapsedSec - lastHrCheckedSec >= 720 && elapsedSec - hrReminderDismissedAt >= 300) ||
-      (totalCompletedSets >= 5 && lastHrBpm === null && elapsedSec - hrReminderDismissedAt >= 300));
+    secSince(hrDismissedMs) >= 300 &&
+    (secSince(lastHrMs) >= 720 || (totalCompletedSets >= 5 && lastHrBpm === null));
 
   if (completionSummary) {
     return (
@@ -394,24 +472,29 @@ export function ActiveWorkoutView() {
     });
 
   const completeSet = (blockIdx: number, setIdx: number) => {
-    const nowMs = Date.now();
+    const doneMs = Date.now();
     const block = blocks[blockIdx];
     const target = block.sets[setIdx];
     const before = lastFinishedSet(blocks);
-    const gapSec = before ? (nowMs - Date.parse(before.set.completedAt!)) / 1000 : 0;
+    const gapSec = before ? (doneMs - Date.parse(before.set.completedAt!)) / 1000 : 0;
     const finished: LiveSet = {
       ...target,
-      completedAt: new Date(nowMs).toISOString(),
-      actualRestSec: Math.min(900, Math.max(0, Math.round(gapSec - liftingSec(block.exercise, target.actualReps, block.secPerRep)))),
+      completedAt: new Date(doneMs).toISOString(),
+      actualRestSec: Math.min(
+        900,
+        Math.max(0, Math.round(gapSec - liftingSec(block.exercise, target.actualReps, block.secPerRep, target.side))),
+      ),
     };
     const { block: updated, next } = follow(
       { ...block, sets: block.sets.map((s, i) => (i === setIdx ? finished : s)) },
       setIdx,
     );
     const restSec = next.recommendedRestSec;
+    const switchSides = updated.sets.some((s) => s.setNumber === target.setNumber && !isSetDone(s));
     setRestTotalSec(restSec);
     setRestRemainingSec(restSec);
-    setRestReason(restSec === block.restSec ? null : `${restSec > block.restSec ? '+' : '−'}${Math.abs(restSec - block.restSec)}s`);
+    if (switchSides) setRestReason(t(lang, 'switchSides'));
+    else setRestReason(restSec === block.restSec ? null : `${restSec > block.restSec ? '+' : '−'}${Math.abs(restSec - block.restSec)}s`);
     setPulseNote(null);
     vibratePattern(40);
     setEditSetId(null);
@@ -421,6 +504,7 @@ export function ActiveWorkoutView() {
       setNumber: target.setNumber,
       nextRestSec: restSec,
       adaptationNote: next.message,
+      switchSides,
     });
     patchBlock(blockIdx, () => updated);
   };
@@ -475,7 +559,7 @@ export function ActiveWorkoutView() {
     }
     setPulseNote(tf(lang, 'pulseSaved', { n: res.bpm, when: momentText(atMs) }));
     setLastHrBpm(res.bpm);
-    setLastHrCheckedSec(elapsedSec);
+    setLastHrMs(Date.now());
     setPulseFor(null);
     announceHeartRateResult(lang, audioCoachEnabled, res.bpm, verdict);
     refresh();
@@ -499,16 +583,13 @@ export function ActiveWorkoutView() {
       refresh();
     }
 
-    const range = convertRepRange(curBlock.exercise, cand.exercise, curBlock.repMin, curBlock.repMax);
-    const extra = prescribeExtraExercise(cand.exercise, planContext(activePlan.slot, activePlan.readiness), range);
-    const converted = cand.translatedWeightKg > 0 && cand.translatedWeightKg !== extra.prescribedWeightKg;
-    const weightKg = converted ? cand.translatedWeightKg : extra.prescribedWeightKg;
-    const goalReps = converted ? extra.prescribedRepMin : extra.goalReps;
     const swapped = swapLive(curBlock, {
-      ...extra,
-      prescribedWeightKg: weightKg,
-      goalReps,
-      suggested: { ...extra.suggested, weightKg, goalReps },
+      ...prescribePicked(
+        cand.exercise,
+        planContext(activePlan.slot, activePlan.readiness),
+        { exercise: curBlock.exercise, prescribedRepMin: curBlock.repMin, prescribedRepMax: curBlock.repMax },
+        cand.translatedWeightKg,
+      ),
       adaptationReasons: [
         `Swapped (${Math.round(cand.similarityScore * 100)}% match)`,
         cand.weightSource === 'history' ? 'Weight from your history' : 'Weight converted from the other exercise',
@@ -545,7 +626,17 @@ export function ActiveWorkoutView() {
   // optional finisher and only counts when it was marked done.
   const cardioOnly = blocks.length === 0;
   const finishedCardio = aerobicBlocks.filter((a) => a.durationMin > 0 && (a.completedAt !== null || cardioOnly));
-  const nothingDone = totalCompletedSets === 0 && finishedCardio.length === 0;
+  const nothingDone = !anySetDone && finishedCardio.length === 0;
+
+  // The workout cannot have started after something was finished in it
+  const firstDoneMs = Math.min(
+    ...[...blocks.flatMap((b) => b.sets), ...aerobicBlocks].flatMap((x) => (x.completedAt ? [Date.parse(x.completedAt)] : [])),
+  );
+  const startNow = () => {
+    setStartedMs(Date.now());
+    setNowMs(Date.now());
+    setShowStartTime(false);
+  };
 
   const handleFinishWorkout = () => {
     const finishedAt = new Date().toISOString();
@@ -578,6 +669,7 @@ export function ActiveWorkoutView() {
           id: s.id,
           workoutExerciseId: blk.weId,
           setNumber: s.setNumber,
+          side: s.side,
           setType: 'working',
           prescribedWeightKg: blk.suggested.weightKg,
           prescribedReps: blk.suggested.goalReps,
@@ -587,7 +679,7 @@ export function ActiveWorkoutView() {
           rir: 0,
           hitFailure: false,
           formDegraded: s.formDegraded,
-          setDurationSec: liftingSec(blk.exercise, s.actualReps, blk.secPerRep),
+          setDurationSec: liftingSec(blk.exercise, s.actualReps, blk.secPerRep, s.side),
           actualRestSec: s.actualRestSec,
           computedE1rm: 0,
           musclesWorked: muscleSnapshot,
@@ -615,7 +707,7 @@ export function ActiveWorkoutView() {
       planned: a.planned,
     }));
     const totalMin = Math.round(Math.max(60, elapsedSec) / 60);
-    const plannedMin = activePlan.estimatedTotalMin > 0 ? activePlan.estimatedTotalMin : null;
+    const plannedMin = plannedMinutes(activePlan);
     const { slot } = activePlan;
 
     const { performanceResidual } = finalizeAndLearnFromWorkout(
@@ -628,7 +720,7 @@ export function ActiveWorkoutView() {
         checkinId: activePlan.readiness.id,
         modality: slot.id || !cardioOnly ? slot.modality : 'aerobic_z2',
         title: slot.label,
-        startedAt,
+        startedAt: new Date(startedMs).toISOString(),
         finishedAt,
         durationSec: Math.max(60, elapsedSec),
         status: 'completed',
@@ -680,7 +772,7 @@ export function ActiveWorkoutView() {
       lessons,
       totalMin,
       plannedMin,
-      setsCompleted: completedSets.length,
+      setsCompleted: blocks.reduce((sum, b) => sum + loggedSets(b), 0),
       aerobicMin: Math.round(aeroLogs.reduce((acc, l) => acc + l.durationSec, 0) / 60),
       rewards: {
         xp,
@@ -732,7 +824,10 @@ export function ActiveWorkoutView() {
     return (
       <div key={s.id} className="rounded-2xl bg-surface-950/70 border border-emerald-500/35 p-3 space-y-3">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-          <span className="text-sm font-bold text-white">{tf(lang, 'setOf', { n: s.setNumber, m: blk.sets.length })}</span>
+          <span className="text-sm font-bold text-white">
+            {tf(lang, 'setOf', { n: s.setNumber, m: setCount(blk) })}
+            {s.side && <> · {t(lang, s.side === 'left' ? 'sideLeft' : 'sideRight')}</>}
+          </span>
           <span className="text-xs text-slate-400"><bdi>{tf(lang, 'planLine', { p: isolate(planText(blk, timed)) })}</bdi></span>
         </div>
         <StepperGrid>
@@ -748,7 +843,7 @@ export function ActiveWorkoutView() {
           )}
           <Stepper
             big
-            label={`${t(lang, timed ? 'stepSeconds' : 'stepReps')}${isPerSideExercise(blk.exercise) ? ` ${t(lang, 'eachSide')}` : ''}`}
+            label={t(lang, timed ? 'stepSeconds' : 'stepReps')}
             value={s.actualReps}
             onStep={(d) => change({ actualReps: Math.max(1, s.actualReps + d * repStep) })}
             onType={(n) => change({ actualReps: Math.round(n) })}
@@ -788,7 +883,7 @@ export function ActiveWorkoutView() {
                 {t(lang, 'stepAdded')}
               </button>
             )}
-            {blk.sets.length > 1 && (
+            {removeSet(blk, sIdx) !== blk && (
               <button
                 type="button"
                 onClick={() => {
@@ -836,12 +931,13 @@ export function ActiveWorkoutView() {
                 {blk.supersetGroup && <span className="ms-1.5 text-2xs text-purple-300">{blk.supersetGroup}</span>}
               </span>
               <span className="block text-xs text-slate-400">
-                <bdi>{done}/{blk.sets.length}</bdi> {t(lang, 'sets')}
+                <bdi>{done}/{setCount(blk)}</bdi> {t(lang, 'sets')}
                 {!isExerciseDone(blk) && first && !open && <> · <bdi>{setText(first, timed)}</bdi></>}
                 {open && (
                   <>
                     {' · '}
                     <bdi>{blk.repMin}–{blk.repMax}</bdi> {t(lang, timed ? 'secShort' : 'reps')}
+                    {isPerSideExercise(blk.exercise) && ` ${t(lang, 'eachSide')}`}
                   </>
                 )}
               </span>
@@ -871,6 +967,7 @@ export function ActiveWorkoutView() {
                       className="flex-1 min-w-0 min-h-[2.75rem] ps-3 py-2 flex items-center gap-3 text-sm text-start"
                     >
                       <span className="text-slate-500 tabular-nums">{s.setNumber}</span>
+                      {s.side && <span className="text-xs text-slate-400">{t(lang, s.side === 'left' ? 'sideLeft' : 'sideRight')}</span>}
                       <span className={`flex-1 min-w-0 ${isSetDone(s) ? 'font-semibold text-white' : 'text-slate-400'}`}>
                         <bdi>{setText(s, timed)}</bdi>
                         {isSetDone(s) && (s.actualWeightKg !== blk.suggested.weightKg || s.actualReps !== blk.suggested.goalReps) && (
@@ -929,7 +1026,7 @@ export function ActiveWorkoutView() {
                   <button type="button" onClick={() => announceExerciseExplanation(lang, true, blk.exercise)} className={quietButton}>
                     <Volume2 className="w-4 h-4 text-emerald-400" /> {t(lang, 'explainExercise')}
                   </button>
-                  {done === 0 && (
+                  {!isExerciseStarted(blk) && (
                     <button type="button" onClick={() => removeBlock(blk.weId)} className={`${quietButton} !text-rose-300`}>
                       <Trash2 className="w-4 h-4" /> {t(lang, 'removeExercise')}
                     </button>
@@ -1079,9 +1176,14 @@ export function ActiveWorkoutView() {
           <div className="flex-1 min-w-0">
             <div className="font-bold text-sm text-white truncate" dir="auto">{activePlan.slot.label}</div>
             <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-400">
-              <span className="flex items-center gap-1 tabular-nums text-emerald-300">
+              <button
+                type="button"
+                onClick={() => setShowStartTime(true)}
+                aria-label={`${formatDurationClock(elapsedSec)}, ${t(lang, 'startTimeChange')}`}
+                className="-my-1.5 py-1.5 pe-1 flex items-center gap-1 tabular-nums text-emerald-300 underline decoration-dotted underline-offset-4"
+              >
                 <Clock className="w-3.5 h-3.5" /> {formatDurationClock(elapsedSec)}
-              </span>
+              </button>
               {estimatedRemainingMin > 0 && <span>{tf(lang, 'minLeft', { n: estimatedRemainingMin })}</span>}
               {totalPlannedSets > 0 && (
                 <span>
@@ -1116,6 +1218,16 @@ export function ActiveWorkoutView() {
             <button
               type="button"
               onClick={() => {
+                setShowStartTime(true);
+                setShowOptions(false);
+              }}
+              className={`${quietButton} flex-1`}
+            >
+              <History className="w-4 h-4" /> {t(lang, 'startTimeChange')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setPulseFor('rest');
                 setShowOptions(false);
               }}
@@ -1127,7 +1239,7 @@ export function ActiveWorkoutView() {
           </div>
         )}
 
-        {(totalCompletedSets > 0 || resting) && (
+        {(anySetDone || resting) && (
           <div className="relative rounded-xl bg-surface-900 border border-slate-800 overflow-hidden">
             {resting && restTotalSec > 0 && (
               <div
@@ -1169,12 +1281,21 @@ export function ActiveWorkoutView() {
         )}
       </div>
 
+      {nothingDone && elapsedSec >= LATE_START_SEC && (
+        <div className="ps-3 pe-1.5 py-1.5 rounded-xl bg-emerald-500/10 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-emerald-100">
+          <span className="flex-1 min-w-[9em]">{tf(lang, 'lateStart', { n: Math.floor(elapsedSec / 60) })}</span>
+          <button type="button" onClick={startNow} className={`${quietButton} shrink-0`}>
+            <History className="w-4 h-4 text-emerald-400" /> {t(lang, 'startFromNow')}
+          </button>
+        </div>
+      )}
+
       {hrCheckDue && (
         <div className="ps-3 rounded-xl bg-rose-500/10 flex items-center gap-2 text-xs text-rose-200">
           <button type="button" onClick={() => setPulseFor('rest')} className="flex-1 min-h-[2.5rem] flex items-center gap-2 text-start">
             <HeartPulse className="w-4 h-4 text-rose-400 shrink-0" /> {t(lang, 'hrDueBanner')}
           </button>
-          <button type="button" onClick={() => setHrReminderDismissedAt(elapsedSec)} className="p-3" aria-label={t(lang, 'close')}>
+          <button type="button" onClick={() => setHrDismissedMs(Date.now())} className="p-3" aria-label={t(lang, 'close')}>
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -1206,6 +1327,19 @@ export function ActiveWorkoutView() {
           judge={(bpm, atMs) => ({ verdict: judgePulse({ bpm, ...momentOf(atMs) }, maxHr), zone: zoneOfPulse(bpm, maxHr) })}
           onSave={handleHrSaved}
           onClose={() => setPulseFor(null)}
+        />
+      )}
+
+      {showStartTime && (
+        <StartTimeSheet
+          startedMs={startedMs}
+          firstDoneMs={firstDoneMs}
+          onNow={startNow}
+          onSave={(ms) => {
+            setStartedMs(ms);
+            setShowStartTime(false);
+          }}
+          onClose={() => setShowStartTime(false)}
         />
       )}
 
@@ -1250,7 +1384,7 @@ export function ActiveWorkoutView() {
         <ExercisePicker
           title={t(lang, 'addExerciseMid')}
           exclude={[...blocks.map((b) => b.exercise.id), ...aerobicBlocks.map((a) => a.exercise.id)]}
-          recommendFor={{ slot: activePlan.slot, items: blocks.map((b) => ({ exercise: b.exercise, sets: b.sets.length })) }}
+          recommendFor={{ slot: activePlan.slot, items: blocks.map((b) => ({ exercise: b.exercise, sets: setCount(b) })) }}
           onPick={handleAddExtraExercise}
           onClose={() => setShowAddExercise(false)}
         />
@@ -1296,7 +1430,7 @@ export function ActiveWorkoutView() {
           <button
             type="button"
             onClick={() => {
-              if (!askDiscard && totalCompletedSets > 0) {
+              if (!askDiscard && anySetDone) {
                 setAskDiscard(true);
                 return;
               }

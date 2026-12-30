@@ -19,6 +19,7 @@ import {
   type CycleSlot,
   type CycleSlotExercise,
   type CycleTemplate,
+  type DayEdit,
   type Exercise,
   type ExerciseModelState,
   type ExerciseMuscle,
@@ -31,6 +32,7 @@ import {
   type ReadinessCheckin,
   type ReadinessModelWeight,
   type SetMuscleWork,
+  type Side,
   type StrengthBaseline,
   type UserProfile,
   type Workout,
@@ -203,6 +205,7 @@ export class GymDatabase {
     this.ensureColumnExists('workout_sets', 'base_weight_kg', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumnExists('workout_sets', 'bodyweight_kg', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumnExists('workout_sets', 'notes', `TEXT NOT NULL DEFAULT ''`);
+    this.ensureColumnExists('workout_sets', 'side', 'TEXT');
     this.ensureColumnExists('workouts', 'planned_min', 'INTEGER');
     this.ensureColumnExists('workout_exercises', 'prediction_error', 'REAL');
     this.ensureColumnExists('heart_rate_logs', 'exercise_id', 'TEXT');
@@ -872,17 +875,31 @@ export class GymDatabase {
    * Saves what the empty bar or machine weighs at this gym, and the smallest step.
    * When the machine weight was unknown until now, sets logged there held plates only. They are
    * raised by the new base so old and new numbers mean the same thing (returns how many).
+   * A base that was wrong is only corrected in the logged sets with `correctSets`: when the gym got
+   * another machine, the old sets are right as they are.
+   * A base of null leaves the empty weight as it is, known or not, and saves only the step.
    */
   setEquipmentLoadSetup(
     gymId: string,
     exerciseId: string,
-    patch: { baseWeightKg: number; stepKg: number },
+    { baseWeightKg, stepKg, correctSets = false }: { baseWeightKg: number | null; stepKg: number; correctSets?: boolean },
   ): number {
     const ex = this.getExerciseById(exerciseId);
     if (!ex) return 0;
+    if (baseWeightKg === null) {
+      this.db.run(
+        `INSERT INTO gym_equipment (gym_id, exercise_id, is_available, custom_increment_kg) VALUES (?, ?, 1, ?)
+         ON CONFLICT(gym_id, exercise_id) DO UPDATE SET custom_increment_kg = excluded.custom_increment_kg`,
+        [gymId, exerciseId, stepKg],
+      );
+      this.schedulePersist();
+      return 0;
+    }
     const prev = this.getGymEquipmentMap(gymId).get(exerciseId);
     const prevBase = prev?.customBaseWeightKg ?? ex.baseWeightKg;
-    let shifted = 0;
+    const wasUnknown = prevBase === 0 && !prev?.baseWeightConfirmed && baseWeightKg > 0;
+    const sets = ex.loadMode === 'bar_plates' && (wasUnknown || correctSets) ? this.setsLoggedWithBase(gymId, exerciseId, prevBase) : [];
+    const change = baseWeightKg - prevBase;
     this.inTransaction(() => {
       this.db.run(
         `INSERT INTO gym_equipment (gym_id, exercise_id, is_available, custom_base_weight_kg, base_weight_confirmed, custom_increment_kg)
@@ -891,35 +908,42 @@ export class GymDatabase {
            custom_base_weight_kg = excluded.custom_base_weight_kg,
            base_weight_confirmed = 1,
            custom_increment_kg = excluded.custom_increment_kg`,
-        [gymId, exerciseId, patch.baseWeightKg, patch.stepKg],
+        [gymId, exerciseId, baseWeightKg, stepKg],
       );
-      if (ex.loadMode === 'bar_plates' && prevBase === 0 && !prev?.baseWeightConfirmed && patch.baseWeightKg > 0) {
-        const rows = queryAll(
-          this.db,
-          `SELECT ws.id FROM workout_sets ws
-           INNER JOIN workout_exercises we ON we.id = ws.workout_exercise_id
-           INNER JOIN workouts w ON w.id = we.workout_id
-           WHERE we.exercise_id = ? AND w.gym_id = ? AND ws.base_weight_kg = 0 AND ws.actual_weight_kg > 0`,
-          [exerciseId, gymId],
-        );
-        for (const r of rows) {
-          this.db.run(
-            `UPDATE workout_sets SET actual_weight_kg = actual_weight_kg + ?,
-               prescribed_weight_kg = prescribed_weight_kg + ?, base_weight_kg = ? WHERE id = ?`,
-            [patch.baseWeightKg, patch.baseWeightKg, patch.baseWeightKg, String(r.id)],
-          );
-        }
+      if (sets.length === 0 || change === 0) return;
+      for (const { id } of sets) {
         this.db.run(
-          `UPDATE workout_exercises SET prescribed_weight_kg = prescribed_weight_kg + ?
-           WHERE exercise_id = ? AND workout_id IN (SELECT id FROM workouts WHERE gym_id = ?)`,
-          [patch.baseWeightKg, exerciseId, gymId],
+          `UPDATE workout_sets SET actual_weight_kg = actual_weight_kg + ?,
+             prescribed_weight_kg = prescribed_weight_kg + ?, base_weight_kg = ? WHERE id = ?`,
+          [change, change, baseWeightKg, id],
         );
-        shifted = rows.length;
-        if (shifted > 0) this.relearnFromHistory();
       }
+      const touched = new Set(sets.map((s) => s.workoutExerciseId));
+      for (const r of queryAll(
+        this.db,
+        `SELECT we.id FROM workout_exercises we INNER JOIN workouts w ON w.id = we.workout_id WHERE we.exercise_id = ? AND w.gym_id = ?`,
+        [exerciseId, gymId],
+      )) {
+        // Without a known base every plan was for plates only, also of exercises that were skipped
+        if (!wasUnknown && !touched.has(String(r.id))) continue;
+        this.db.run(`UPDATE workout_exercises SET prescribed_weight_kg = prescribed_weight_kg + ? WHERE id = ?`, [change, String(r.id)]);
+      }
+      this.relearnFromHistory();
     });
     this.schedulePersist();
-    return shifted;
+    return change === 0 ? 0 : sets.length;
+  }
+
+  /** Sets of a bar or plate machine that were counted with this empty weight. */
+  setsLoggedWithBase(gymId: string, exerciseId: string, baseWeightKg: number): { id: string; workoutExerciseId: string }[] {
+    return queryAll(
+      this.db,
+      `SELECT ws.id, ws.workout_exercise_id FROM workout_sets ws
+       INNER JOIN workout_exercises we ON we.id = ws.workout_exercise_id
+       INNER JOIN workouts w ON w.id = we.workout_id
+       WHERE we.exercise_id = ? AND w.gym_id = ? AND ABS(ws.base_weight_kg - ?) < 0.001 AND ws.actual_weight_kg > 0`,
+      [exerciseId, gymId, baseWeightKg],
+    ).map((r) => ({ id: String(r.id), workoutExerciseId: String(r.workout_exercise_id) }));
   }
 
   // ==================== EXERCISES ====================
@@ -979,6 +1003,18 @@ export class GymDatabase {
   /** Null goes back to the drawing from the library. */
   setExerciseIllustration(id: string, illustration: Illustration | null): void {
     this.db.run(`UPDATE exercises SET illustration_json = ? WHERE id = ?`, [illustration ? JSON.stringify(illustration) : '', id]);
+    this.schedulePersist();
+  }
+
+  renameExercise(id: string, name: string): void {
+    if (!name.trim()) return;
+    this.db.run(`UPDATE exercises SET name = ? WHERE id = ?`, [name.trim(), id]);
+    this.schedulePersist();
+  }
+
+  /** The picture of the machine as it stands in the gym. */
+  setExercisePhoto(id: string, photoPath: string | null): void {
+    this.db.run(`UPDATE exercises SET photo_opfs_path = ? WHERE id = ?`, [photoPath, id]);
     this.schedulePersist();
   }
 
@@ -1167,7 +1203,32 @@ export class GymDatabase {
       for (const slot of planDefOf(template.id)?.slots ?? []) {
         if (existing.has(slot.id)) this.writeSlotExercises(slot);
       }
+      this.db.run('DELETE FROM day_edits');
     });
+    this.schedulePersist();
+  }
+
+  /** The user's own changes to coming days, by day of the plan. They hold until that day is done. */
+  getDayEdits(): Map<string, DayEdit> {
+    return new Map(
+      queryAll(this.db, `SELECT slot_id, edit_json FROM day_edits`).flatMap((r) => {
+        const edit = safeJson<DayEdit | null>(r.edit_json, null);
+        return edit && Array.isArray(edit.exercises) && Array.isArray(edit.removed) ? [[String(r.slot_id), edit] as const] : [];
+      }),
+    );
+  }
+
+  /** Null goes back to the plan as the app made it. */
+  saveDayEdit(slotId: string, edit: DayEdit | null): void {
+    if (edit) {
+      this.db.run(`INSERT OR REPLACE INTO day_edits (slot_id, edit_json, updated_at) VALUES (?, ?, ?)`, [
+        slotId,
+        JSON.stringify(edit),
+        new Date().toISOString(),
+      ]);
+    } else {
+      this.db.run(`DELETE FROM day_edits WHERE slot_id = ?`, [slotId]);
+    }
     this.schedulePersist();
   }
 
@@ -1201,7 +1262,8 @@ export class GymDatabase {
     repMin = 8,
     repMax = 12,
     isPrimaryLift = false,
-  ): void {
+  ): string {
+    const id = uid('cse');
     const maxRow = queryOne(
       this.db,
       `SELECT COALESCE(MAX(order_index), -1) as m FROM cycle_slot_exercises WHERE slot_id = ?`,
@@ -1211,9 +1273,10 @@ export class GymDatabase {
     this.db.run(
       `INSERT INTO cycle_slot_exercises (id, slot_id, exercise_id, order_index, default_sets, rep_min, rep_max, is_primary_lift)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [uid('cse'), slotId, exerciseId, nextOrder, defaultSets, repMin, repMax, isPrimaryLift ? 1 : 0],
+      [id, slotId, exerciseId, nextOrder, defaultSets, repMin, repMax, isPrimaryLift ? 1 : 0],
     );
     this.schedulePersist();
+    return id;
   }
 
   /** Moves an exercise one place up (-1) or down (1) within its day. */
@@ -1496,8 +1559,8 @@ export class GymDatabase {
             id, workout_exercise_id, set_number, set_type, prescribed_weight_kg, prescribed_reps,
             actual_weight_kg, actual_reps, rir, hit_failure, form_degraded,
             set_duration_sec, actual_rest_sec, computed_e1rm, base_weight_kg, bodyweight_kg,
-            muscles_worked_json, completed_at, notes
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            muscles_worked_json, completed_at, notes, side
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             s.id,
             s.workoutExerciseId,
@@ -1518,6 +1581,7 @@ export class GymDatabase {
             JSON.stringify(musclesWorked),
             s.completedAt,
             s.notes ?? '',
+            s.side ?? null,
           ],
         );
       }
@@ -1547,6 +1611,9 @@ export class GymDatabase {
           ],
         );
       }
+
+      // The changes to this day were for this one time
+      this.db.run(`DELETE FROM day_edits WHERE slot_id = ?`, [workout.cycleSlotId ?? '']);
 
       this.db.run('COMMIT');
     } catch (err) {
@@ -1610,7 +1677,7 @@ export class GymDatabase {
       `SELECT ws.* FROM workout_sets ws
        INNER JOIN workout_exercises we ON we.id = ws.workout_exercise_id
        WHERE we.workout_id = ?
-       ORDER BY we.order_index ASC, ws.set_number ASC`,
+       ORDER BY we.order_index ASC, ws.set_number ASC, ws.side ASC`,
       [workoutId],
     );
     const sets = setRows.map((r) => this.mapSet(r));
@@ -1664,6 +1731,7 @@ export class GymDatabase {
       musclesWorked: safeJson<SetMuscleWork[]>(r.muscles_worked_json, []),
       completedAt: r.completed_at ? String(r.completed_at) : null,
       notes: String(r.notes ?? ''),
+      side: r.side === 'left' || r.side === 'right' ? r.side : null,
     };
   }
 
@@ -1676,7 +1744,7 @@ export class GymDatabase {
        INNER JOIN workout_exercises we ON we.id = ws.workout_exercise_id
        INNER JOIN workouts w ON w.id = we.workout_id
        WHERE w.status = 'completed'
-       ORDER BY w.started_at ASC, we.order_index ASC, ws.set_number ASC`,
+       ORDER BY w.started_at ASC, we.order_index ASC, ws.set_number ASC, ws.side ASC`,
     ).map((r) => ({
       ...this.mapSet(r),
       workoutId: String(r.workout_id),
@@ -1767,7 +1835,7 @@ export class GymDatabase {
     return weRows.map((row) => {
       const sets = queryAll(
         this.db,
-        `SELECT * FROM workout_sets WHERE workout_exercise_id = ? ORDER BY set_number ASC`,
+        `SELECT * FROM workout_sets WHERE workout_exercise_id = ? ORDER BY set_number ASC, side ASC`,
         [String(row.we_id)],
       ).map((r) => this.mapSet(r));
       return {
@@ -1785,11 +1853,12 @@ export class GymDatabase {
     hitFailure: boolean;
     setType: string;
     musclesWorked: SetMuscleWork[];
+    side: Side | null;
   }[] {
     return queryAll(
       this.db,
       `SELECT we.exercise_id, COALESCE(ws.completed_at, w.started_at) as completed_at,
-              ws.rir, ws.hit_failure, ws.set_type, ws.muscles_worked_json
+              ws.rir, ws.hit_failure, ws.set_type, ws.muscles_worked_json, ws.side
        FROM workout_sets ws
        INNER JOIN workout_exercises we ON we.id = ws.workout_exercise_id
        INNER JOIN workouts w ON w.id = we.workout_id
@@ -1802,6 +1871,7 @@ export class GymDatabase {
       hitFailure: Boolean(r.hit_failure),
       setType: String(r.set_type),
       musclesWorked: safeJson<SetMuscleWork[]>(r.muscles_worked_json, []),
+      side: r.side as Side | null,
     }));
   }
 

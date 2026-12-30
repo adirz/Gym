@@ -338,7 +338,7 @@ export interface Workout {
   /** How far the results were above (+) or below (-) what the app predicted, 0.05 = 5%. */
   performanceResidual: number | null;
   notes: string;
-  /** Length the app promised before the start. */
+  /** Length the user counted on before the start: the time they set, or the length of a cardio day. */
   plannedMin?: number | null;
 }
 
@@ -360,10 +360,15 @@ export interface WorkoutExercise {
   predictionError?: number | null;
 }
 
+export type Side = 'left' | 'right';
+
 export interface WorkoutSet {
   id: string;
   workoutExerciseId: string;
+  /** Left and right of the same set share their number. */
   setNumber: number;
+  /** Which side was trained. Empty for exercises that train both sides at once. */
+  side?: Side | null;
   setType: 'warmup' | 'working' | 'backoff';
   prescribedWeightKg: number;
   prescribedReps: number;
@@ -588,6 +593,34 @@ export interface PrescribedExercisePlan {
   pace?: Pace;
   estimatedDurationSec: number;
   wasSubstitutedFrom?: Exercise;
+  /** Set when the user put this exercise here, with the weight they were shown while choosing it. */
+  picked?: { startKg: number };
+  /** What the user changed by hand. */
+  changes?: ExerciseEdit;
+}
+
+/** What the user can change about one exercise before starting. */
+export type ExerciseEdit = Partial<
+  Pick<
+    PrescribedExercisePlan,
+    'prescribedSets' | 'prescribedRepMin' | 'prescribedRepMax' | 'prescribedWeightKg' | 'prescribedRestSec' | 'cardio'
+  >
+>;
+
+/**
+ * The user's changes to a day of the plan, for the next time it comes up. Only the changes are kept,
+ * so that everything else still follows the workouts in between.
+ */
+export interface DayEdit {
+  exercises: {
+    slotExerciseId: string;
+    /** Null for the exercise the plan has there. */
+    exerciseId: string | null;
+    startKg: number;
+    changes: ExerciseEdit;
+  }[];
+  /** Exercises of the plan that were taken out. */
+  removed: string[];
 }
 
 export interface HarmonizerSlotScore {

@@ -125,10 +125,14 @@ export function announceExerciseExplanation(
 export function announceSetComplete(
   lang: AppLanguage,
   enabled: boolean,
-  params: { setNumber: number; nextRestSec: number; adaptationNote: string | null },
+  params: { setNumber: number; nextRestSec: number; adaptationNote: string | null; switchSides?: boolean },
 ): void {
   playChime('set_done');
-  const { setNumber, nextRestSec, adaptationNote } = params;
+  const { setNumber, nextRestSec, adaptationNote, switchSides } = params;
+  if (switchSides) {
+    speakCoach(lang === 'he' ? 'צד אחד הושלם. עכשיו הצד השני.' : 'One side done. Now the other side.', lang, enabled);
+    return;
+  }
   const msg =
     lang === 'he'
       ? `סט ${setNumber} הושלם. מנוחה של ${nextRestSec} שניות.`

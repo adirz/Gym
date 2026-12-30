@@ -8,9 +8,14 @@ import { loadMediaObjectUrl } from '../db/storage';
 import { t, tf } from '../i18n/translations';
 import { mainButton, quietButton } from './ui';
 
-export function StoredPhoto({ path, className }: { path: string; className: string }) {
+/** Address of a photo on this phone, null while it loads and when it is not here. */
+export function useStoredPhoto(path: string | null): string | null {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
+    if (!path) {
+      setUrl(null);
+      return;
+    }
     let gone = false;
     let made: string | null = null;
     void loadMediaObjectUrl(path).then((u) => {
@@ -23,6 +28,11 @@ export function StoredPhoto({ path, className }: { path: string; className: stri
       if (made) URL.revokeObjectURL(made);
     };
   }, [path]);
+  return url;
+}
+
+export function StoredPhoto({ path, className }: { path: string; className: string }) {
+  const url = useStoredPhoto(path);
   return url ? <img src={url} alt="" className={className} /> : <div className={`${className} bg-surface-800`} />;
 }
 
@@ -33,7 +43,9 @@ export function PhotoJobs({ onFillIn }: { onFillIn: (job: PhotoJob) => void }) {
   const [asking, setAsking] = useState<string | null>(null);
 
   const status = (job: PhotoJob): string => {
-    if (job.state === 'found') return tf(lang, 'photoFound', { name: job.name ?? '' });
+    if (job.state === 'found') {
+      return job.existing ? tf(lang, 'photoHave', { name: job.existing }) : tf(lang, 'photoFound', { name: job.name ?? '' });
+    }
     if (job.state === 'working') return job.attempt > 1 ? tf(lang, 'photoAgain', { n: job.attempt, m: TRIES }) : t(lang, 'photoWorking');
     if (job.state === 'failed') return job.error ?? '';
     if (!canRecognize) return t(lang, 'photoNoAi');
@@ -48,7 +60,7 @@ export function PhotoJobs({ onFillIn }: { onFillIn: (job: PhotoJob) => void }) {
           <div key={job.id} className="bg-surface-900 border border-slate-800 rounded-2xl p-3 space-y-3">
             <div className="flex items-center gap-3">
               <StoredPhoto path={job.photoPath} className="w-16 h-16 shrink-0 rounded-xl object-cover" />
-              <p role={job.state === 'failed' ? 'alert' : 'status'} className={`flex-1 min-w-0 text-sm ${job.state === 'failed' ? 'text-rose-300' : 'text-slate-200'}`} dir="auto">
+              <p role={job.state === 'failed' || job.existing ? 'alert' : 'status'} className={`flex-1 min-w-0 text-sm ${job.state === 'failed' ? 'text-rose-300' : job.existing ? 'text-amber-200' : 'text-slate-200'}`} dir="auto">
                 {status(job)}
               </p>
               {job.state === 'working' && <Loader2 className="w-5 h-5 shrink-0 animate-spin text-emerald-400" />}
@@ -63,7 +75,7 @@ export function PhotoJobs({ onFillIn }: { onFillIn: (job: PhotoJob) => void }) {
                 }}
                 className={mainButton}
               >
-                <Check className="w-5 h-5" /> {t(lang, 'photoCheck')}
+                <Check className="w-5 h-5" /> {t(lang, job.existing ? 'photoCompare' : 'photoCheck')}
               </button>
             )}
             {stuck && (

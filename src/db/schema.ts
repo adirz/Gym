@@ -10,6 +10,7 @@ export const BACKUP_TABLES = [
   'cycle_templates',
   'cycle_slots',
   'cycle_slot_exercises',
+  'day_edits',
   'readiness_checkins',
   'workouts',
   'workout_exercises',
@@ -146,6 +147,12 @@ CREATE TABLE IF NOT EXISTS cycle_slot_exercises (
   FOREIGN KEY (exercise_id) REFERENCES exercises(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS day_edits (
+  slot_id TEXT PRIMARY KEY,
+  edit_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS readiness_checkins (
   id TEXT PRIMARY KEY,
   timestamp TEXT NOT NULL,
@@ -218,6 +225,7 @@ CREATE TABLE IF NOT EXISTS workout_sets (
   muscles_worked_json TEXT NOT NULL DEFAULT '[]',
   completed_at TEXT,
   notes TEXT NOT NULL DEFAULT '',
+  side TEXT,
   FOREIGN KEY (workout_exercise_id) REFERENCES workout_exercises(id) ON DELETE CASCADE
 );
 

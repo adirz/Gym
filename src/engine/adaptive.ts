@@ -42,6 +42,10 @@ import {
 import { clamp, repsAtWeight, weightForTargetReps } from './math';
 import { defaultSecPerRep, estimateExerciseSec, supersetSavingSec, totalSec as sumParts, workoutTime } from './pace';
 import { updateReadinessWeightsOnline } from './readiness';
+import { MAX_SETS_TO_FILL } from './volumeTargets';
+
+/** Extra sets are for normal and good days. */
+const FILL_FROM_READINESS = 0.93;
 
 /** The part of a past set that planning needs; both app history and the baseline log fit it. */
 interface PastSet {
@@ -122,6 +126,8 @@ export function generateWorkoutPlan(params: {
   /** Last session on each cardio machine. */
   lastCardio?: Map<string, AerobicLog>;
   maxHr?: number;
+  /** Exercises of the plan that may get another set when there is time left. */
+  roomForSets?: Set<string>;
 }): GeneratedWorkoutPlan {
   const {
     slot,
@@ -138,6 +144,7 @@ export function generateWorkoutPlan(params: {
     predictionNotes = [],
     slowRecovery,
     lastCardio,
+    roomForSets,
     maxHr = estimateMaxHr(null),
   } = params;
 
@@ -519,6 +526,28 @@ export function generateWorkoutPlan(params: {
     }
   }
 
+  // Time that is still left goes to one more set for the exercises that can use it, small ones first
+  let spareSec = budgetSec - sumParts(workoutTime(plans, aerobicFinisher));
+  if (roomForSets && readiness.computedMultiplier >= FILL_FROM_READINESS) {
+    const canGrow = plans.filter(
+      (p) =>
+        roomForSets.has(p.slotExerciseId) &&
+        p.supersetGroup === null &&
+        p.prescribedSets < MAX_SETS_TO_FILL &&
+        !p.exercise.muscles.some((m) => m.role === 'primary' && readiness.soreMuscles.includes(m.muscleGroup)),
+    );
+    for (const p of [...canGrow.filter((x) => !x.isPrimaryLift), ...canGrow.filter((x) => x.isPrimaryLift)]) {
+      const longer = estimateExerciseSec({ ...p, prescribedSets: p.prescribedSets + 1 });
+      const extraSec = longer - p.estimatedDurationSec;
+      if (extraSec > spareSec) continue;
+      spareSec -= extraSec;
+      p.prescribedSets += 1;
+      p.suggested = { ...p.suggested, sets: p.prescribedSets };
+      p.estimatedDurationSec = longer;
+      p.adaptationReasons.push(`+1 set: it fits into your ${readiness.availableMinutes} min`);
+    }
+  }
+
   const time = workoutTime(plans, aerobicFinisher);
   return {
     slot,
@@ -531,7 +560,10 @@ export function generateWorkoutPlan(params: {
   };
 }
 
-/** Prescription for one exercise the user adds or swaps in during a workout. */
+/** Id of an exercise that the user added and that is not in the plan. */
+export const EXTRA_EXERCISE = 'extra';
+
+/** Prescription for one exercise the user adds or swaps in. */
 export function prescribeExtraExercise(
   exercise: Exercise,
   context: Omit<Parameters<typeof generateWorkoutPlan>[0], 'recommendedAerobicFinisherMin'>,
@@ -558,7 +590,7 @@ export function prescribeExtraExercise(
       ...context.slot,
       exercises: [
         {
-          id: 'extra',
+          id: EXTRA_EXERCISE,
           slotId: context.slot.id,
           exerciseId: exercise.id,
           orderIndex: 0,

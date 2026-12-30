@@ -9,8 +9,10 @@ import {
   type MuscleGroup,
   type ReadinessCheckin,
   type SetMuscleWork,
+  type Side,
   type Workout,
 } from '../types/domain';
+import { setShare } from './load';
 import { clamp, decayFatigue, getMuscleRecoveryHalfLifeHours } from './math';
 
 export interface CompletedSetSnapshot {
@@ -20,6 +22,7 @@ export interface CompletedSetSnapshot {
   hitFailure: boolean;
   setType: string;
   musclesWorked?: SetMuscleWork[];
+  side?: Side | null;
 }
 
 /**
@@ -65,10 +68,11 @@ export function recomputeMuscleFatigueAndVolume(
       const mg = normalizeMuscleGroup(m.muscleGroup);
       if (mg === 'cardio_system') continue;
       // Volume count (primary 1.0, add-on 0.5, stabilizer 0.25)
-      volAcc.set(mg, (volAcc.get(mg) ?? 0) + m.activationWeight);
+      const work = m.activationWeight * setShare(s);
+      volAcc.set(mg, (volAcc.get(mg) ?? 0) + work);
 
       // Acute fatigue contribution decayed to `now`
-      const baseCost = m.activationWeight * 0.14 * (0.6 + 0.4 * proximity) * failureBoost;
+      const baseCost = work * 0.14 * (0.6 + 0.4 * proximity) * failureBoost;
       const halfLife = getMuscleRecoveryHalfLifeHours(mg);
       const decayed = decayFatigue(baseCost, elapsedHours, halfLife);
       fatigueAcc.set(mg, clamp((fatigueAcc.get(mg) ?? 0) + decayed, 0, 1));

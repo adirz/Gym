@@ -8,16 +8,19 @@ import { findEquivalentAlternatives } from '../engine/alternatives';
 import { defaultLoadFields } from '../engine/load';
 import { mainMuscleFor } from '../engine/muscleNames';
 import { displayToKg } from '../engine/math';
+import { findExisting, freeName, nameTaken } from '../engine/sameExercise';
 import { equipmentLabel, searchExercises, type MuscleArea } from '../engine/searchExercises';
 import { t, tf } from '../i18n/translations';
 import {
   ALL_MUSCLE_GROUPS,
   getMuscleLabel,
   type EquipmentType,
+  type Exercise,
   type ExerciseCategory,
   type MovementPattern,
   type MuscleGroup,
 } from '../types/domain';
+import { AlreadyHave, type SameOrNot } from './AlreadyHave';
 import { AreaFilter, SearchField } from './ExercisePicker';
 import { ExerciseRow } from './ExerciseRow';
 import { mainMusclesText, MuscleBreakdownPills } from './ExerciseSchematic';
@@ -89,6 +92,10 @@ export function LibraryView() {
   /** The photo the user fills in the details for, in place of the AI. */
   const [draftPhoto, setDraftPhoto] = useState<PhotoJob | null>(null);
   const [draftDraw, setDraftDraw] = useState(true);
+  /** Whether the exercise with this name is the very same machine; null until the user says so. */
+  const [choice, setChoice] = useState<SameOrNot | null>(null);
+  /** Stays the same exercise when the name is changed after the choice. */
+  const [comparedId, setComparedId] = useState<string>();
 
   const exercises = useMemo(() => db.listExercises(), [db, version]);
   const gymEquipMap = useMemo(() => db.getGymEquipmentMap(activeGymId), [db, version, activeGymId]);
@@ -106,6 +113,16 @@ export function LibraryView() {
       unitSystem: profile.unitSystem,
     });
   }, [opened, exercises, gymEquipMap, db, profile.bodyweightKg, profile.unitSystem]);
+
+  const existing = showAddModal ? findExisting(draftName, exercises, comparedId) : null;
+  const isSame = existing !== null && choice === 'same';
+  const sameName = !isSame && nameTaken(draftName, exercises);
+  const choose = (next: SameOrNot) => {
+    if (!existing) return;
+    setChoice(next);
+    setComparedId(existing.id);
+    if (next === 'different') setDraftName(freeName([draftName], exercises));
+  };
 
   const asksForBase = defaultLoadFields(draftEquip, draftUnilateral, draftCategory).loadMode === 'bar_plates';
   const pickPattern = (pattern: MovementPattern) => {
@@ -126,6 +143,8 @@ export function LibraryView() {
     setDraftBase('');
     setDraftInstructions('');
     setDraftPhoto(null);
+    setChoice(null);
+    setComparedId(undefined);
     setPhotoError(null);
     setMoreFields(false);
   };
@@ -137,8 +156,24 @@ export function LibraryView() {
     await photos.add(file).catch((err: unknown) => setPhotoError(err instanceof Error ? err.message : String(err)));
   };
 
+  /** The machine is there already: it gets the photo and is shown. */
+  const handleUseExisting = () => {
+    if (!existing) return;
+    if (draftPhoto) {
+      db.setExercisePhoto(existing.id, draftPhoto.photoPath);
+      photos.remove(draftPhoto.id);
+    }
+    db.setGymEquipmentAvailability(activeGymId, existing.id, true);
+    refresh();
+    setShowAddModal(false);
+    resetDraft();
+    setArea(null);
+    setSearch(existing.name);
+    setOpenId(existing.id);
+  };
+
   const handleSaveExercise = () => {
-    if (!draftName.trim()) return;
+    if (!draftName.trim() || sameName) return;
     const muscles = [
       ...draftPrimary.map((mg) => ({ muscleGroup: mg, role: 'primary' as const, activationWeight: 1.0 })),
       ...draftSecondary
@@ -180,7 +215,7 @@ export function LibraryView() {
     refresh();
     setShowAddModal(false);
     resetDraft();
-    if (canDraw && draftDraw) drawNew(created.id);
+    drawNew(created.id, draftDraw);
   };
 
   return (
@@ -279,6 +314,7 @@ export function LibraryView() {
                 />
                 {t(lang, 'atGym')}
               </label>
+              {ex.source !== 'seed' && <RenameField key={ex.id} exercise={ex} others={exercises.filter((e) => e.id !== ex.id)} />}
               <MuscleBreakdownPills muscles={ex.muscles} lang={lang} />
               {ex.instructions && <p className="text-xs text-slate-300" dir="auto">{ex.instructions}</p>}
               {similar.length > 0 && (
@@ -308,46 +344,56 @@ export function LibraryView() {
 
       {showAddModal && (
         <Sheet title={t(lang, 'addMachine')} onClose={() => setShowAddModal(false)}>
-          {draftPhoto && <StoredPhoto path={draftPhoto.photoPath} className="w-full h-36 object-cover rounded-xl" />}
-          <Labeled label={t(lang, 'machineName')}>
-            <input value={draftName} onChange={(e) => setDraftName(e.target.value)} className={field} />
-          </Labeled>
-          <Labeled label={t(lang, 'machineKind')}>
-            <select value={draftEquip} onChange={(e) => setDraftEquip(e.target.value as EquipmentType)} className={field}>
-              {EQUIPMENT_TYPES.map((eq) => (
-                <option key={eq} value={eq}>
-                  {equipmentLabel(eq, lang)}
-                </option>
-              ))}
-            </select>
-          </Labeled>
-          <Labeled label={t(lang, 'machineUse')}>
-            <select value={draftCategory} onChange={(e) => setDraftCategory(e.target.value as ExerciseCategory)} className={field}>
-              <option value="strength">{t(lang, 'partStrength')}</option>
-              <option value="aerobic">{t(lang, 'aerobics')}</option>
-              <option value="mobility">{t(lang, 'mobility')}</option>
-            </select>
-          </Labeled>
-          {draftCategory === 'strength' && (
+          {draftPhoto && !existing && <StoredPhoto path={draftPhoto.photoPath} className="w-full h-36 object-cover rounded-xl" />}
+          {!isSame && (
+            <Labeled label={t(lang, 'machineName')}>
+              <input value={draftName} onChange={(e) => setDraftName(e.target.value)} className={field} />
+            </Labeled>
+          )}
+          {existing && <AlreadyHave existing={existing} photoPath={draftPhoto?.photoPath ?? null} choice={choice} onChoose={choose} />}
+          {sameName && choice === 'different' && <p role="alert" className="text-xs text-amber-300">{t(lang, 'nameTaken')}</p>}
+          {isSame ? (
+            <button type="button" onClick={handleUseExisting} className={mainButton}>
+              <Check className="w-5 h-5" /> {t(lang, draftPhoto ? 'haveAddPhoto' : 'haveShow')}
+            </button>
+          ) : (
             <>
-              <Labeled label={t(lang, 'movement')}>
-                <select value={draftPattern} onChange={(e) => pickPattern(e.target.value as MovementPattern)} className={field}>
-                  {PATTERNS.map((p) => (
-                    <option key={p} value={p}>
-                      {p.replace(/_/g, ' ')}
+              <Labeled label={t(lang, 'machineKind')}>
+                <select value={draftEquip} onChange={(e) => setDraftEquip(e.target.value as EquipmentType)} className={field}>
+                  {EQUIPMENT_TYPES.map((eq) => (
+                    <option key={eq} value={eq}>
+                      {equipmentLabel(eq, lang)}
                     </option>
                   ))}
                 </select>
               </Labeled>
-              <MusclePicker
-                label={t(lang, 'mainMuscles')}
-                value={draftPrimary}
-                onChange={(next) => {
-                  setDraftPrimary(next);
-                  setDraftSecondary((prev) => prev.filter((m) => !next.includes(m)));
-                }}
-              />
-            </>
+              <Labeled label={t(lang, 'machineUse')}>
+                <select value={draftCategory} onChange={(e) => setDraftCategory(e.target.value as ExerciseCategory)} className={field}>
+                  <option value="strength">{t(lang, 'partStrength')}</option>
+                  <option value="aerobic">{t(lang, 'aerobics')}</option>
+                  <option value="mobility">{t(lang, 'mobility')}</option>
+                </select>
+              </Labeled>
+              {draftCategory === 'strength' && (
+                <>
+                  <Labeled label={t(lang, 'movement')}>
+                    <select value={draftPattern} onChange={(e) => pickPattern(e.target.value as MovementPattern)} className={field}>
+                      {PATTERNS.map((p) => (
+                        <option key={p} value={p}>
+                          {p.replace(/_/g, ' ')}
+                        </option>
+                      ))}
+                    </select>
+                  </Labeled>
+                  <MusclePicker
+                    label={t(lang, 'mainMuscles')}
+                    value={draftPrimary}
+                    onChange={(next) => {
+                      setDraftPrimary(next);
+                      setDraftSecondary((prev) => prev.filter((m) => !next.includes(m)));
+                    }}
+                  />
+              </>
           )}
           <MoreButton open={moreFields} onClick={() => setMoreFields((v) => !v)} />
           {moreFields && (
@@ -390,12 +436,45 @@ export function LibraryView() {
               {t(lang, 'drawOnAdd')}
             </label>
           )}
-          <button type="button" disabled={!draftName.trim()} onClick={handleSaveExercise} className={mainButton}>
+          <button type="button" disabled={!draftName.trim() || sameName || (existing !== null && choice === null)} onClick={handleSaveExercise} className={mainButton}>
             <Check className="w-5 h-5" /> {t(lang, 'setupSave')}
           </button>
+          </>
+          )}
         </Sheet>
       )}
     </div>
+  );
+}
+
+/** Exercises the user added can get another name, for instance when two machines ended up with the same one. */
+function RenameField({ exercise, others }: { exercise: Exercise; others: Exercise[] }) {
+  const { db, lang, refresh } = useApp();
+  const [name, setName] = useState(exercise.name);
+  const changed = name.trim() !== '' && name.trim() !== exercise.name;
+  const taken = nameTaken(name, others);
+  return (
+    <form
+      className="space-y-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!changed || taken) return;
+        db.renameExercise(exercise.id, name);
+        refresh();
+      }}
+    >
+      <Labeled label={t(lang, 'machineName')}>
+        <span className="flex gap-2">
+          <input value={name} maxLength={100} dir="auto" onChange={(e) => setName(e.target.value)} className={field} />
+          {changed && (
+            <button type="submit" disabled={taken} className={quietButton}>
+              <Check className="w-4 h-4 text-emerald-400" /> {t(lang, 'setupSave')}
+            </button>
+          )}
+        </span>
+      </Labeled>
+      {taken && <p role="alert" className="text-xs text-amber-300">{t(lang, 'nameTaken')}</p>}
+    </form>
   );
 }
 

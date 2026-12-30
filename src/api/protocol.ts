@@ -175,6 +175,14 @@ export interface CreateTrainingSetProposalPayload {
   confidence?: number;
   /** A drawing in the format of Gym-illustration-maker. Without one the connected AI makes it. */
   illustration?: Illustration;
+  /** The exercise in the catalog that is done on this machine, when there is one. */
+  matchedExerciseId?: string;
+  /** With a match: a name that tells the two machines apart. */
+  distinctName?: string;
+  /** With a match: what looks different on this machine. */
+  difference?: string;
+  /** Set only by the user: this is the machine they already have, so nothing new is created. */
+  existingExerciseId?: string;
   rationale: string;
 }
 

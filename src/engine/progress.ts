@@ -13,7 +13,7 @@ import {
   type WorkoutSet,
 } from '../types/domain';
 import { actualZone, estimateMaxHr } from './cardio';
-import { e1rmOfSets, toSystemLoad, usesStrengthModel } from './load';
+import { e1rmOfSets, setShare, toSystemLoad, usesStrengthModel } from './load';
 import { clamp, computeSetE1rm, sessionE1rmFromSets } from './math';
 import {
   FAMILY_LIFTS,
@@ -329,11 +329,11 @@ export function computeProgress(input: ProgressInput): Progress {
     const byExercise = new Map<string, ProgressSet[]>();
     for (const s of wSets) {
       const effort = s.rir <= 2 ? 1 : s.rir <= 3 ? 0.8 : 0.6;
-      setXp += 10 * effort * (s.formDegraded ? 0.7 : 1);
+      setXp += 10 * effort * (s.formDegraded ? 0.7 : 1) * setShare(s);
       const ex = exById.get(s.exerciseId);
       if (!ex) continue;
       if (ex.muscles.some((m) => m.role === 'primary' && CORE_MUSCLES.includes(normalizeMuscleGroup(m.muscleGroup)))) {
-        workoutCoreSets++;
+        workoutCoreSets += setShare(s);
       }
       if (ex.trackingMode === 'reps') {
         const hands = ex.loadMode === 'dumbbell_pair' ? 2 : 1;
@@ -406,7 +406,7 @@ export function computeProgress(input: ProgressInput): Progress {
       core: workoutCoreSets >= 3 ? 15 : 0,
       cardio: Math.round(cardio),
       records: Math.min(prs.length, 3) * 50,
-      completion: planned > 0 && wSets.length >= planned ? 25 : 0,
+      completion: planned > 0 && wSets.reduce((n, s) => n + setShare(s), 0) >= planned ? 25 : 0,
       total: 0,
       prs,
     };
@@ -431,7 +431,7 @@ export function computeProgress(input: ProgressInput): Progress {
     const muscles = s.musclesWorked?.length ? s.musclesWorked : exById.get(s.exerciseId)?.muscles ?? [];
     for (const m of muscles) {
       const mg = normalizeMuscleGroup(m.muscleGroup);
-      muscleSets10d.set(mg, (muscleSets10d.get(mg) ?? 0) + m.activationWeight);
+      muscleSets10d.set(mg, (muscleSets10d.get(mg) ?? 0) + m.activationWeight * setShare(s));
     }
   }
   const balance = balanceScore(muscleSets10d);
@@ -489,7 +489,7 @@ export function computeProgress(input: ProgressInput): Progress {
     goal('workouts_100', workouts.length, 100),
     goal('streak_4', bestStreak, 4),
     goal('streak_12', bestStreak, 12),
-    goal('core_100', coreSets, 100),
+    goal('core_100', Math.floor(coreSets), 100),
     goal('balanced_cycle', musclesOnTarget, ALL_MUSCLE_GROUPS.length),
     goal('bench_bw', perBw(bestLift('ex_bb_bench')), 1),
     goal('bench_125', perBw(bestLift('ex_bb_bench')), 1.25),
